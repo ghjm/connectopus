@@ -139,6 +139,59 @@ func (t *GetStatus_Status_Nodes) GetName() string {
 	return t.Name
 }
 
+type GetStatus_Status_Proxies struct {
+	Active         int    `json:"active" graphql:"active"`
+	Address        string `json:"address" graphql:"address"`
+	Draining       bool   `json:"draining" graphql:"draining"`
+	Label          string `json:"label" graphql:"label"`
+	Network        string `json:"network" graphql:"network"`
+	Role           string `json:"role" graphql:"role"`
+	SelectedDialer string `json:"selected_dialer" graphql:"selected_dialer"`
+}
+
+func (t *GetStatus_Status_Proxies) GetActive() int {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.Active
+}
+func (t *GetStatus_Status_Proxies) GetAddress() string {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.Address
+}
+func (t *GetStatus_Status_Proxies) GetDraining() bool {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.Draining
+}
+func (t *GetStatus_Status_Proxies) GetLabel() string {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.Label
+}
+func (t *GetStatus_Status_Proxies) GetNetwork() string {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.Network
+}
+func (t *GetStatus_Status_Proxies) GetRole() string {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.Role
+}
+func (t *GetStatus_Status_Proxies) GetSelectedDialer() string {
+	if t == nil {
+		t = &GetStatus_Status_Proxies{}
+	}
+	return t.SelectedDialer
+}
+
 type GetStatus_Status_Sessions struct {
 	Addr      string `json:"addr" graphql:"addr"`
 	ConnStart string `json:"conn_start" graphql:"conn_start"`
@@ -169,6 +222,7 @@ type GetStatus_Status struct {
 	Global   GetStatus_Status_Global      `json:"global" graphql:"global"`
 	Name     string                       `json:"name" graphql:"name"`
 	Nodes    []*GetStatus_Status_Nodes    `json:"nodes" graphql:"nodes"`
+	Proxies  []*GetStatus_Status_Proxies  `json:"proxies" graphql:"proxies"`
 	Sessions []*GetStatus_Status_Sessions `json:"sessions" graphql:"sessions"`
 }
 
@@ -195,6 +249,12 @@ func (t *GetStatus_Status) GetNodes() []*GetStatus_Status_Nodes {
 		t = &GetStatus_Status{}
 	}
 	return t.Nodes
+}
+func (t *GetStatus_Status) GetProxies() []*GetStatus_Status_Proxies {
+	if t == nil {
+		t = &GetStatus_Status{}
+	}
+	return t.Proxies
 }
 func (t *GetStatus_Status) GetSessions() []*GetStatus_Status_Sessions {
 	if t == nil {
@@ -336,6 +396,15 @@ const GetStatusDocument = `query GetStatus {
 				subnet
 				cost
 			}
+		}
+		proxies {
+			label
+			role
+			network
+			address
+			selected_dialer
+			active
+			draining
 		}
 		sessions {
 			addr

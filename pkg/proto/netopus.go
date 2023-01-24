@@ -16,6 +16,8 @@ type Netopus interface {
 	ExternalRouter
 	OOBConnector
 	NameService
+	NewProxyStack(context.Context) (netstack.UserStack, error)
+	RoutingCosts() RoutingCosts
 	ConfigUpdater
 	Status() *Status
 	MTU() uint16

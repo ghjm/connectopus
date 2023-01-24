@@ -34,6 +34,7 @@ type netopus struct {
 	name           string
 	mtu            uint16
 	stack          netstack.NetStack
+	proxyStack     syncro.Var[netstack.NetStack]
 	router         router.Router
 	sessionInfo    syncro.Var[sessInfo]
 	peers          syncro.Var[map[proto.IP]*peerInfo]
@@ -47,6 +48,9 @@ type netopus struct {
 	configInfo     syncro.Var[configInfo]
 	newConfigFunc  func([]byte, []byte)
 }
+
+// Ensure netopus implements Netopus
+var _ proto.Netopus = (*netopus)(nil)
 
 const (
 	connectionStateInit byte = iota
@@ -943,6 +947,12 @@ func (p *protoSession) handleMessage(data proto.Msg) {
 				log.Warnf("packet sending error: %s", err)
 			}
 		}
+	case proto.ProxyPacket:
+		if p.active && p.connectionState.Get() == connectionStateConnected {
+			if err := p.n.sendProxyPacket(msg); err != nil {
+				log.Debugf("proxy packet: %v", err)
+			}
+		}
 	case *proto.OOBMessage:
 		if p.active && p.connectionState.Get() == connectionStateConnected {
 			err = p.n.SendOOB(msg)
@@ -1314,8 +1324,8 @@ func (n *netopus) sendICMPv6Error(origPacket header.IPv6, icmpType header.ICMPv6
 
 // SendPacket sends a single IPv6 packet over the network.
 func (n *netopus) SendPacket(packet []byte) error {
-	if len(packet) < header.IPv6MinimumSize {
-		return fmt.Errorf("malformed packet: too small")
+	if len(packet) < header.IPv6MinimumSize || packet[0]>>4 != 6 {
+		return fmt.Errorf("malformed IPv6 packet")
 	}
 	ipv6Pkt := header.IPv6(packet)
 	da := ipv6Pkt.DestinationAddress()

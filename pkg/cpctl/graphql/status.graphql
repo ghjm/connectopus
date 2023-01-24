@@ -16,6 +16,15 @@ query GetStatus {
         cost
       }
     }
+    proxies {
+      label
+      role
+      network
+      address
+      selected_dialer
+      active
+      draining
+    }
     sessions {
       addr
       connected

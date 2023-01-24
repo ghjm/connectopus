@@ -26,8 +26,6 @@ github.com/dgryski/trifles v0.0.0-20230903005119-f50d829f2e54/go.mod h1:if7Fbed8
 github.com/envoyproxy/go-control-plane v0.9.0/go.mod h1:YTl/9mNaCwkRvm6d1a2C3ymFceY/DCBVvsKhRF0iEA4=
 github.com/envoyproxy/go-control-plane v0.9.4/go.mod h1:6rpuAdCZL397s3pYoYcLgu1mIlRU8Am5FuJP05cCM98=
 github.com/envoyproxy/protoc-gen-validate v0.1.0/go.mod h1:iSmxcyjqTsJpI2R4NaDN7+kN2VEUnK/pcBlmesArF7c=
-github.com/ghjm/golib v0.0.0-20261223085018-78b05dd40a15 h1:CvPkM0nBIRyOYzuCpIz8Uaqq6CbbGe7pTMTJUtV9XOQ=
-github.com/ghjm/golib v0.0.0-20261223085018-78b05dd40a15/go.mod h1:FTJSsgI5fKBgJOLWySD5U8HqOm7bepqq3D8whsb9Swk=
 github.com/ghjm/golib v0.0.0-20261224063245-dc57bee40d90 h1:poEuHrKwzNy3rgP+dbN57GE7gDqqKAdBvVIeSrNmIOY=
 github.com/ghjm/golib v0.0.0-20261224063245-dc57bee40d90/go.mod h1:M6aznDBN08lHc+MvlcT3/IKzZeYsbKD0VDozKzhoYeY=
 github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=

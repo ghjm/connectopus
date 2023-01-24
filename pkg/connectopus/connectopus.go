@@ -13,6 +13,7 @@ import (
 	"github.com/ghjm/connectopus/pkg/links/tun"
 	"github.com/ghjm/connectopus/pkg/netopus"
 	"github.com/ghjm/connectopus/pkg/proto"
+	"github.com/ghjm/connectopus/pkg/proxies"
 	"github.com/ghjm/connectopus/pkg/services"
 	"github.com/ghjm/golib/pkg/reconciler"
 	"github.com/ghjm/golib/pkg/ssh_jwt"
@@ -147,6 +148,9 @@ func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance
 			for k, v := range node.Services {
 				children[k] = serviceComponent(v)
 			}
+			for _, v := range node.Proxies {
+				children["proxy/"+v.Role+"/"+v.Label] = proxyComponent(v)
+			}
 			for k, v := range node.TunDevs {
 				children[k] = tunDevComponent(v)
 			}
@@ -210,12 +214,16 @@ func (n *Node) ReconcileNode(_ []byte, _ []byte, cfg *config.Config) error {
 	if !ok {
 		return fmt.Errorf("running instance config is wrong type")
 	}
+	if err := cfg.ValidateProxies(); err != nil {
+		return err
+	}
 	nodeCfg.Config = cfg
 	n.Reconcile(nodeComponent(nodeCfg))
 	return n.Status()
 }
 
 type nodeInstance struct {
+	proxies  *proxies.Manager
 	cfg      *config.Config
 	identity string
 	node     *config.Node
@@ -297,6 +305,13 @@ func startNode(nc nodeConfig, ctx context.Context, ri *reconciler.RunningItem, d
 		return nil, err
 	}
 	inst.n.UpdateConfig(cfgData, sigData, nc.Global.LastUpdated)
+	inst.proxies = proxies.New(ctx, inst.n, func() *config.Config {
+		cfg, ok := getNodeConfig(ri.Config())
+		if !ok {
+			return nil
+		}
+		return cfg.Config
+	})
 	go func() {
 		<-ctx.Done()
 		time.Sleep(time.Second)
@@ -337,6 +352,7 @@ func startCpctl(c config.Cpctl, ctx context.Context, ri *reconciler.RunningItem,
 				return ncfg.Config
 			},
 			GetNetopus:          func() proto.Netopus { return parentInst.n },
+			GetProxyStatus:      parentInst.proxies.Status,
 			GetNsReg:            func() *netns.Registry { return parentInst.nsreg },
 			GetReconcilerStatus: func() error { return parentInst.ri.Status() },
 			UpdateNodeConfig:    parentInst.NewConfig,
@@ -518,6 +534,24 @@ func startService(s config.Service, ctx context.Context, ri *reconciler.RunningI
 		done()
 	}()
 	return nil, nil
+}
+
+func proxyComponent(s config.Proxy) reconciler.Component[config.Proxy, any] {
+	return reconciler.Component[config.Proxy, any]{
+		Config:   s,
+		TypeName: "proxy",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startProxy(s, ctx, ri, done)
+		},
+	}
+}
+
+func startProxy(s config.Proxy, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
+	}
+	return parentInst.proxies, parentInst.proxies.Start(ctx, s, done, ri.SetFailed)
 }
 
 func tunDevComponent(t config.TunDev) reconciler.Component[config.TunDev, any] {

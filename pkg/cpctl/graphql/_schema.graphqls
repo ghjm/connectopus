@@ -25,6 +25,7 @@ type Status {
   global: StatusGlobal!
   nodes: [StatusNode!]!
   sessions: [StatusSession!]!
+  proxies: [StatusProxy!]!
 }
 
 type StatusGlobal {
@@ -63,4 +64,14 @@ input ConfigUpdateInput {
 
 type ConfigUpdateResult {
   mutationId: ID!
+}
+
+type StatusProxy {
+  label: String!
+  role: String!
+  network: String!
+  address: String!
+  selected_dialer: String!
+  active: Int!
+  draining: Boolean!
 }

@@ -99,6 +99,9 @@ func (ns *netStackChannel) packetPublisher(ctx context.Context) {
 	for {
 		op := ns.endpoint.ReadContext(ctx)
 		if ctx.Err() != nil {
+			if op != nil {
+				op.DecRef()
+			}
 			// Shut down gVisor goroutines on exit
 			ns.endpoint.Close()
 			ns.stack.Close()
@@ -108,7 +111,8 @@ func (ns *netStackChannel) packetPublisher(ctx context.Context) {
 			continue
 		}
 		buf := op.ToBuffer()
-		packet := (&buf).Flatten()
+		packet := buf.Flatten()
+		buf.Release()
 		op.DecRef()
 		ns.packetBroker.Publish(packet)
 	}
@@ -118,6 +122,7 @@ func (ns *netStackChannel) SendPacket(packet []byte) error {
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 		Payload: buffer.MakeWithView(buffer.NewViewWithData(packet)),
 	})
+	defer pkt.DecRef()
 	ns.endpointLock.RLock()
 	defer ns.endpointLock.RUnlock()
 	ns.endpoint.InjectInbound(ipv6.ProtocolNumber, pkt)

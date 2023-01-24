@@ -26,6 +26,7 @@ type Node struct {
 	Address    proto.IP             `yaml:"address"`
 	Backends   map[string]Params    `yaml:"backends,omitempty"`
 	Services   map[string]Service   `yaml:"services,omitempty"`
+	Proxies    []Proxy              `yaml:"proxies,omitempty"`
 	TunDevs    map[string]TunDev    `yaml:"tun_devs,omitempty"`
 	Namespaces map[string]Namespace `yaml:"namespaces,omitempty"`
 	Cpctl      Cpctl                `yaml:"cpctl,omitempty"`
@@ -35,6 +36,13 @@ type Node struct {
 type Service struct {
 	Port    int    `yaml:"port"`
 	Command string `yaml:"command"`
+}
+
+type Proxy struct {
+	Label   string `yaml:"label"`
+	Role    string `yaml:"role"`
+	Network string `yaml:"network"`
+	Address string `yaml:"address"`
 }
 
 type TunDev struct {
@@ -106,7 +114,10 @@ func FindDataDirs(identity string) ([]string, error) {
 }
 
 func (c *Config) Unmarshal(data []byte) error {
-	return yaml.Unmarshal(data, c)
+	if err := yaml.Unmarshal(data, c); err != nil {
+		return err
+	}
+	return c.ValidateProxies()
 }
 
 func (c *Config) Marshal() ([]byte, error) {
