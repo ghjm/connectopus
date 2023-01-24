@@ -35,6 +35,7 @@ type Status struct {
 	Global   *StatusGlobal    `json:"global"`
 	Nodes    []*StatusNode    `json:"nodes"`
 	Sessions []*StatusSession `json:"sessions"`
+	Proxies  []*StatusProxy   `json:"proxies"`
 }
 
 type StatusGlobal struct {
@@ -53,6 +54,16 @@ type StatusNode struct {
 type StatusNodeConn struct {
 	Subnet string  `json:"subnet"`
 	Cost   float64 `json:"cost"`
+}
+
+type StatusProxy struct {
+	Label          string `json:"label"`
+	Role           string `json:"role"`
+	Network        string `json:"network"`
+	Address        string `json:"address"`
+	SelectedDialer string `json:"selected_dialer"`
+	Active         int    `json:"active"`
+	Draining       bool   `json:"draining"`
 }
 
 type StatusSession struct {

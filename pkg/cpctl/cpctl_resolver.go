@@ -3,9 +3,11 @@ package cpctl
 import (
 	"bytes"
 	"context"
+	"github.com/99designs/gqlgen/graphql"
 	"github.com/ghjm/connectopus/pkg/config"
 	"github.com/ghjm/connectopus/pkg/links/netns"
 	"github.com/ghjm/connectopus/pkg/proto"
+	"github.com/ghjm/connectopus/pkg/proxies"
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 	"slices"
@@ -13,6 +15,7 @@ import (
 )
 
 type Resolver struct {
+	GetProxyStatus      func() []proxies.Status
 	GetConfig           func() *config.Config
 	GetNetopus          func() proto.Netopus
 	GetNsReg            func() *netns.Registry
@@ -44,7 +47,7 @@ func (r *Resolver) Netns(_ context.Context, filter *NetnsFilter) ([]*NetnsResult
 	return nsr, nil
 }
 
-func (r *Resolver) Status(_ context.Context) (*Status, error) {
+func (r *Resolver) Status(ctx context.Context) (*Status, error) {
 	c := r.GetConfig()
 	ns := r.GetNetopus().Status()
 	stat := &Status{
@@ -108,6 +111,11 @@ func (r *Resolver) Status(_ context.Context) (*Status, error) {
 		}
 		return 0
 	})
+	if r.GetProxyStatus != nil && graphql.FieldRequested(ctx, "proxies") {
+		for _, p := range r.GetProxyStatus() {
+			stat.Proxies = append(stat.Proxies, &StatusProxy{Label: p.Label, Role: p.Role, Network: p.Network, Address: p.Address, Active: p.Active, SelectedDialer: p.SelectedDialer, Draining: p.Draining})
+		}
+	}
 	return stat, nil
 }
 

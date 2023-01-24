@@ -15,6 +15,7 @@ Key Features:
 * Linux network namespace ability so you can enter the Connectopus network and run processes (does not require root)
 * Built-in DNS server so you can refer to nodes by name
 * Service manager that provides inetd-like launching of service processes
+* [TCP, Unix socket and UDP proxies](./docs/proxies.md) with automatic dialer selection
 
 For more details on the design ideas behind Connectopus, see [DESIGN.md](./docs/DESIGN.md).
 

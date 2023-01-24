@@ -9,6 +9,7 @@ import (
 	"github.com/ghjm/connectopus/pkg/config"
 	"github.com/ghjm/connectopus/pkg/links/netns"
 	"github.com/ghjm/connectopus/pkg/proto"
+	"github.com/ghjm/connectopus/pkg/proxies"
 	"github.com/ghjm/golib/pkg/ssh_jwt"
 	"github.com/golang-jwt/jwt/v4"
 	"go.uber.org/goleak"
@@ -18,6 +19,10 @@ import (
 	"testing"
 	"time"
 )
+
+type statusNode struct{ proto.Netopus }
+
+func (statusNode) Status() *proto.Status { return &proto.Status{} }
 
 func TestCpctl(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
@@ -62,11 +67,15 @@ func TestCpctl(t *testing.T) {
 				return &config.Config{
 					Global: config.Global{
 						AuthorizedKeys: []proto.MarshalablePublicKey{mpk},
+						LastUpdated:    time.Now(),
 					},
 				}
 			},
-			GetNetopus: func() proto.Netopus { return nil },
-			GetNsReg:   func() *netns.Registry { return nil },
+			GetNetopus: func() proto.Netopus { return statusNode{} },
+			GetProxyStatus: func() []proxies.Status {
+				return []proxies.Status{{Proxy: config.Proxy{Label: "web", Role: "listen", Network: "tcp", Address: "localhost:8080"}, Active: 3, SelectedDialer: "next"}}
+			},
+			GetNsReg: func() *netns.Registry { return nil },
 		},
 		SigningMethod: sm,
 	}
@@ -87,6 +96,13 @@ func TestCpctl(t *testing.T) {
 	c, err = NewSocketClient(fn, "", tok, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	status, err := c.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := status.Status.Proxies; len(p) != 1 || p[0].Active != 3 || p[0].SelectedDialer != "next" || p[0].Label != "web" {
+		t.Fatalf("unexpected proxies %+v", p)
 	}
 	_, err = c.GetNetns(ctx, nil)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"github.com/ghjm/golib/pkg/syncro"
 	"github.com/ghjm/golib/pkg/timerunner"
 	priorityQueue "github.com/jupp0r/go-priority-queue"
+	"maps"
 	"math"
 	"reflect"
 	"time"
@@ -25,6 +26,8 @@ type Router interface {
 	// latest connection information, if new information has been received within the duration specified by updateWait.
 	NextHop(proto.IP) (proto.IP, error)
 
+	Costs() proto.RoutingCosts
+
 	// SubscribeUpdates returns a channel which will be sent a routing policy whenever it is updated
 	SubscribeUpdates() <-chan proto.RoutingPolicy
 
@@ -35,11 +38,14 @@ type Router interface {
 	Nodes() proto.RoutingNodes
 }
 
+var _ Router = (*router)(nil)
+
 // Implements Router
 type router struct {
 	ctx           context.Context
 	myAddr        proto.IP
 	nodes         syncro.Map[proto.IP, proto.RoutingConns]
+	costs         syncro.Map[proto.IP, float32]
 	policy        syncro.Map[proto.Subnet, proto.IP]
 	updateWait    time.Duration
 	tr            timerunner.TimeRunner
@@ -87,6 +93,7 @@ func (r *router) RemoveNode(node proto.IP) {
 
 // recalculate uses Dijkstra's algorithm to produce a routing policy
 func (r *router) recalculate() {
+	cost := make(proto.RoutingCosts)
 	newPolicy := make(proto.RoutingPolicy)
 	r.nodes.WorkWithReadOnly(func(nodes map[proto.IP]proto.RoutingConns) {
 		interconnect := make(map[proto.IP]map[proto.IP]float32)
@@ -116,7 +123,7 @@ func (r *router) recalculate() {
 		}
 		Q := priorityQueue.New()
 		Q.Insert(r.myAddr, 0.0)
-		cost := make(map[proto.IP]float32)
+
 		prev := make(map[proto.IP]proto.IP)
 		for node := range nodes {
 			if node == r.myAddr {
@@ -166,22 +173,11 @@ func (r *router) recalculate() {
 			}
 		}
 	})
-	changed := false
 	r.policy.WorkWith(func(policy *map[proto.Subnet]proto.IP) {
-		if len(*policy) != len(newPolicy) {
-			changed = true
-		} else {
-			for k, v := range *policy {
-				nv, ok := newPolicy[k]
-				if !ok || nv != v {
-					changed = true
-					break
-				}
-			}
-		}
-		if changed {
-			*policy = newPolicy
-		}
+		*policy = newPolicy
+	})
+	r.costs.WorkWith(func(costs *map[proto.IP]float32) {
+		*costs = cost
 	})
 	r.updatesBroker.Publish(newPolicy)
 }
@@ -227,4 +223,12 @@ func (r *router) Nodes() proto.RoutingNodes {
 		}
 	})
 	return nodesCopy
+}
+
+func (r *router) Costs() proto.RoutingCosts {
+	var result proto.RoutingCosts
+	r.costs.WorkWithReadOnly(func(costs map[proto.IP]float32) {
+		result = maps.Clone(costs)
+	})
+	return result
 }

@@ -5,7 +5,7 @@ import (
 	"context"
 	"github.com/ghjm/connectopus/pkg/config"
 	"github.com/ghjm/connectopus/pkg/netstack"
-	"github.com/ghjm/connectopus/pkg/x/accept_loop"
+	"github.com/ghjm/golib/pkg/acceptloop"
 	"github.com/google/shlex"
 	log "github.com/sirupsen/logrus"
 	"io"
@@ -73,16 +73,15 @@ func RunService(ctx context.Context, n netstack.UserStack, service config.Servic
 		return nil, err
 	}
 	go func() {
-		<-ctx.Done()
-		_ = li.Close()
-	}()
-	go func() {
-		accept_loop.AcceptLoop(ctx, li, func(ctx context.Context, conn net.Conn) {
+		err := acceptloop.Run(ctx, li, func(ctx context.Context, conn net.Conn) {
 			err := runCommand(ctx, conn, args)
 			if err != nil {
 				log.Warnf("service command error: %s", err)
 			}
 		})
+		if err != nil {
+			log.Errorf("service accept failed: %s", err)
+		}
 	}()
 	return li.Addr(), nil
 }

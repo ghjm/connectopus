@@ -65,6 +65,7 @@ type ComplexityRoot struct {
 		Global   func(childComplexity int) int
 		Name     func(childComplexity int) int
 		Nodes    func(childComplexity int) int
+		Proxies  func(childComplexity int) int
 		Sessions func(childComplexity int) int
 	}
 
@@ -84,6 +85,16 @@ type ComplexityRoot struct {
 	StatusNodeConn struct {
 		Cost   func(childComplexity int) int
 		Subnet func(childComplexity int) int
+	}
+
+	StatusProxy struct {
+		Active         func(childComplexity int) int
+		Address        func(childComplexity int) int
+		Draining       func(childComplexity int) int
+		Label          func(childComplexity int) int
+		Network        func(childComplexity int) int
+		Role           func(childComplexity int) int
+		SelectedDialer func(childComplexity int) int
 	}
 
 	StatusSession struct {
@@ -218,6 +229,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Status.Nodes(childComplexity), true
+	case "Status.proxies":
+		if e.ComplexityRoot.Status.Proxies == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Status.Proxies(childComplexity), true
 	case "Status.sessions":
 		if e.ComplexityRoot.Status.Sessions == nil {
 			break
@@ -281,6 +298,49 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.StatusNodeConn.Subnet(childComplexity), true
+
+	case "StatusProxy.active":
+		if e.ComplexityRoot.StatusProxy.Active == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.Active(childComplexity), true
+	case "StatusProxy.address":
+		if e.ComplexityRoot.StatusProxy.Address == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.Address(childComplexity), true
+	case "StatusProxy.draining":
+		if e.ComplexityRoot.StatusProxy.Draining == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.Draining(childComplexity), true
+	case "StatusProxy.label":
+		if e.ComplexityRoot.StatusProxy.Label == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.Label(childComplexity), true
+	case "StatusProxy.network":
+		if e.ComplexityRoot.StatusProxy.Network == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.Network(childComplexity), true
+	case "StatusProxy.role":
+		if e.ComplexityRoot.StatusProxy.Role == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.Role(childComplexity), true
+	case "StatusProxy.selected_dialer":
+		if e.ComplexityRoot.StatusProxy.SelectedDialer == nil {
+			break
+		}
+
+		return e.ComplexityRoot.StatusProxy.SelectedDialer(childComplexity), true
 
 	case "StatusSession.addr":
 		if e.ComplexityRoot.StatusSession.Addr == nil {
@@ -447,6 +507,8 @@ func (ec *executionContext) childFields_Status(ctx context.Context, field graphq
 		return ec.fieldContext_Status_nodes(ctx, field)
 	case "sessions":
 		return ec.fieldContext_Status_sessions(ctx, field)
+	case "proxies":
+		return ec.fieldContext_Status_proxies(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Status", field.Name)
 }
@@ -485,6 +547,26 @@ func (ec *executionContext) childFields_StatusNodeConn(ctx context.Context, fiel
 		return ec.fieldContext_StatusNodeConn_cost(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type StatusNodeConn", field.Name)
+}
+
+func (ec *executionContext) childFields_StatusProxy(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "label":
+		return ec.fieldContext_StatusProxy_label(ctx, field)
+	case "role":
+		return ec.fieldContext_StatusProxy_role(ctx, field)
+	case "network":
+		return ec.fieldContext_StatusProxy_network(ctx, field)
+	case "address":
+		return ec.fieldContext_StatusProxy_address(ctx, field)
+	case "selected_dialer":
+		return ec.fieldContext_StatusProxy_selected_dialer(ctx, field)
+	case "active":
+		return ec.fieldContext_StatusProxy_active(ctx, field)
+	case "draining":
+		return ec.fieldContext_StatusProxy_draining(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type StatusProxy", field.Name)
 }
 
 func (ec *executionContext) childFields_StatusSession(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -1216,6 +1298,38 @@ func (ec *executionContext) fieldContext_Status_sessions(_ context.Context, fiel
 	return fc, nil
 }
 
+func (ec *executionContext) _Status_proxies(ctx context.Context, field graphql.CollectedField, obj *Status) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Status_proxies(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Proxies, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*StatusProxy) graphql.Marshaler {
+			return ec.marshalNStatusProxy2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusProxyᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Status_proxies(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Status",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_StatusProxy(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _StatusGlobal_domain(ctx context.Context, field graphql.CollectedField, obj *StatusGlobal) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -1430,6 +1544,167 @@ func (ec *executionContext) _StatusNodeConn_cost(ctx context.Context, field grap
 }
 func (ec *executionContext) fieldContext_StatusNodeConn_cost(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("StatusNodeConn", field, false, false, "Float")
+}
+
+func (ec *executionContext) _StatusProxy_label(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_label(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Label, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_label(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "String")
+}
+
+func (ec *executionContext) _StatusProxy_role(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_role(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Role, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_role(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "String")
+}
+
+func (ec *executionContext) _StatusProxy_network(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_network(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Network, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_network(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "String")
+}
+
+func (ec *executionContext) _StatusProxy_address(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_address(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Address, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_address(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "String")
+}
+
+func (ec *executionContext) _StatusProxy_selected_dialer(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_selected_dialer(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedDialer, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_selected_dialer(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "String")
+}
+
+func (ec *executionContext) _StatusProxy_active(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_active(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Active, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
+			return ec.marshalNInt2int(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_active(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "Int")
+}
+
+func (ec *executionContext) _StatusProxy_draining(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_StatusProxy_draining(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Draining, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_StatusProxy_draining(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusProxy", field, false, false, "Boolean")
 }
 
 func (ec *executionContext) _StatusSession_addr(ctx context.Context, field graphql.CollectedField, obj *StatusSession) (ret graphql.Marshaler) {
@@ -2929,6 +3204,11 @@ func (ec *executionContext) _Status(ctx context.Context, sel ast.SelectionSet, o
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "proxies":
+			out.Values[i] = ec._Status_proxies(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -3055,6 +3335,69 @@ func (ec *executionContext) _StatusNodeConn(ctx context.Context, sel ast.Selecti
 			}
 		case "cost":
 			out.Values[i] = ec._StatusNodeConn_cost(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var statusProxyImplementors = []string{"StatusProxy"}
+
+func (ec *executionContext) _StatusProxy(ctx context.Context, sel ast.SelectionSet, obj *StatusProxy) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, statusProxyImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("StatusProxy")
+		case "label":
+			out.Values[i] = ec._StatusProxy_label(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "role":
+			out.Values[i] = ec._StatusProxy_role(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "network":
+			out.Values[i] = ec._StatusProxy_network(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "address":
+			out.Values[i] = ec._StatusProxy_address(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "selected_dialer":
+			out.Values[i] = ec._StatusProxy_selected_dialer(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "active":
+			out.Values[i] = ec._StatusProxy_active(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "draining":
+			out.Values[i] = ec._StatusProxy_draining(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -3643,6 +3986,30 @@ func (ec *executionContext) marshalNStatusNodeConn2ᚖgithubᚗcomᚋghjmᚋconn
 		return graphql.Null
 	}
 	return ec._StatusNodeConn(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNStatusProxy2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusProxyᚄ(ctx context.Context, sel ast.SelectionSet, v []*StatusProxy) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNStatusProxy2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusProxy(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNStatusProxy2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusProxy(ctx context.Context, sel ast.SelectionSet, v *StatusProxy) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "StatusProxy!")
+		return graphql.Null
+	}
+	return ec._StatusProxy(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalNStatusSession2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusSessionᚄ(ctx context.Context, sel ast.SelectionSet, v []*StatusSession) graphql.Marshaler {

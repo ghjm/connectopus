@@ -12,6 +12,8 @@ import (
 // Msg is the type of a single Netopus protocol datagram
 type Msg []byte
 
+type ProxyPacket []byte
+
 // MsgType enumerates the types of Netopus protocol messages
 type MsgType int
 
@@ -24,7 +26,8 @@ const (
 	MsgTypeKeepalive      MsgType = 4
 	MsgTypeKeepaliveReply MsgType = 5
 	MsgTypeActivate       MsgType = 6
-	MaxMsgType            MsgType = 6
+	MsgTypeProxy          MsgType = 7
+	MaxMsgType                    = MsgTypeProxy
 )
 
 const ProtocolVersion uint32 = 1
@@ -65,6 +68,9 @@ type RoutingConns map[Subnet]float32
 
 // RoutingPolicy is a routing table giving the next hop for a list of subnets
 type RoutingPolicy map[Subnet]IP
+
+// RoutingCosts is a table of known nodes (even indirect ones) and the cost to get there from here
+type RoutingCosts map[IP]float32
 
 // RoutingUpdate is a message type carrying routing information
 type RoutingUpdate struct {
@@ -125,6 +131,8 @@ func (m Msg) Unmarshal() (any, error) {
 	switch m.Type() {
 	case MsgTypeData:
 		return []byte(m), nil
+	case MsgTypeProxy:
+		return ProxyPacket(m[1:]), nil
 	case MsgTypeInit:
 		return unmarshalMsg(&InitMsg{})
 	case MsgTypeRouteOOB:
