@@ -7,8 +7,8 @@ import (
 	"github.com/ghjm/connectopus/pkg/links/netns"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/google/uuid"
-	"golang.org/x/exp/slices"
 	"gopkg.in/yaml.v3"
+	"slices"
 	"time"
 )
 

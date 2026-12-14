@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"github.com/99designs/gqlgen/api"
 	"github.com/99designs/gqlgen/codegen/config"
-	"github.com/Yamashou/gqlgenc/clientgenv2"
+	"github.com/gqlgo/gqlgenc/clientgenv2"
 	"os"
 )
 

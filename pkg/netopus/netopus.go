@@ -16,11 +16,11 @@ import (
 	"github.com/ghjm/golib/pkg/syncro"
 	"github.com/ghjm/golib/pkg/timerunner"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/exp/slices"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"math"
 	"net"
+	"slices"
 	"strings"
 	"time"
 )
