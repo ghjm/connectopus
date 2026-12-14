@@ -31,7 +31,6 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "file-loader": "^6.2.0",
     "html-webpack-plugin": "^5.6.8",
-    "imagemin": "^9.0.0",
     "mini-css-extract-plugin": "^2.10.2",
     "postcss": "^8.5.33",
     "prettier": "^3.10.1",
@@ -80,5 +79,8 @@
     "universal-cookie": "^8.1.2",
     "urql": "^5.0.4",
     "webcola": "^3.4.0"
+  },
+  "overrides": {
+    "css-what": "^8.1.0"
   }
 }
