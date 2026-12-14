@@ -11,7 +11,7 @@ require (
 	github.com/gqlgo/gqlgenc v0.50.0
 	github.com/jupp0r/go-priority-queue v0.0.0-20160601094913-ab1073853bde
 	github.com/mattn/go-isatty v0.0.24
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/pion/dtls/v3 v3.1.16
 	github.com/sirupsen/logrus v1.10.2
 	github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8
