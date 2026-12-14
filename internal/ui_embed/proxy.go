@@ -35,7 +35,10 @@ func NewProxy(
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = dialer
 	p.Transport = transport
-	p.Director = director
+	p.Rewrite = func(r *httputil.ProxyRequest) {
+		r.SetXForwarded()
+		director(r.Out)
+	}
 	return p
 }
 

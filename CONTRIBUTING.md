@@ -18,7 +18,7 @@ The first time you open a pull request, the CLA Assistant at https://cla-assista
 
 #### Building From Source
 
-* Make sure you have Go 1.24 or better, Node 22 or better, make, jq and find
+* Make sure you have Go, Node.js, make, jq and find
 
 * Build the software
   ```

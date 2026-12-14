@@ -10,12 +10,12 @@ import (
 type NetUserStack struct{}
 
 func (nus *NetUserStack) DialTCP(addr net.IP, port uint16) (net.Conn, error) {
-	return net.Dial("tcp", fmt.Sprintf("%s:%d", addr.String(), port))
+	return nus.DialContextTCP(context.Background(), addr, port)
 }
 
 func (nus *NetUserStack) DialContextTCP(ctx context.Context, addr net.IP, port uint16) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, "tcp", fmt.Sprintf("%s:%d", addr.String(), port))
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), fmt.Sprint(port)))
 }
 
 func (nus *NetUserStack) ListenTCP(port uint16) (net.Listener, error) {

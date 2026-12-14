@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"github.com/ghjm/connectopus/pkg/backends"
 	"github.com/ghjm/connectopus/pkg/config"
-	"github.com/pion/dtls/v2"
+	"github.com/pion/dtls/v3"
 	log "github.com/sirupsen/logrus"
 	"net"
 	"strconv"
@@ -73,49 +73,45 @@ type Dialer struct {
 	ClientCert         *tls.Certificate
 }
 
-func (d *Dialer) getDtlsConfig(ctx context.Context) *dtls.Config {
-	var c *dtls.Config
+func (d *Dialer) options() []dtls.ClientOption {
 	if d.PSK != "" {
-		c = &dtls.Config{
-			CipherSuites:         []dtls.CipherSuiteID{dtls.TLS_PSK_WITH_AES_128_GCM_SHA256},
-			ExtendedMasterSecret: dtls.RequireExtendedMasterSecret,
-			PSK: func(hint []byte) ([]byte, error) {
-				return []byte(d.PSK), nil
-			},
-			PSKIdentityHint: []byte("Connectopus DTLS"),
-			ConnectContextMaker: func() (context.Context, func()) {
-				return context.WithTimeout(ctx, 30*time.Second)
-			},
-		}
-	} else {
-		c = &dtls.Config{
-			InsecureSkipVerify: d.InsecureSkipVerify,
-			RootCAs:            d.RootCAs,
-			ConnectContextMaker: func() (context.Context, func()) {
-				return context.WithTimeout(ctx, 30*time.Second)
-			},
-		}
-		if d.ClientCert != nil {
-			c.Certificates = []tls.Certificate{*d.ClientCert}
+		return []dtls.ClientOption{
+			dtls.WithCipherSuites(dtls.TLS_PSK_WITH_AES_128_GCM_SHA256),
+			dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
+			dtls.WithPSK(func([]byte) ([]byte, error) { return []byte(d.PSK), nil }),
+			dtls.WithPSKIdentityHint([]byte("Connectopus DTLS")),
 		}
 	}
-	return c
+	opts := []dtls.ClientOption{
+		dtls.WithInsecureSkipVerify(d.InsecureSkipVerify),
+		dtls.WithRootCAs(d.RootCAs),
+	}
+	if d.ClientCert != nil {
+		opts = append(opts, dtls.WithCertificates(*d.ClientCert))
+	}
+	return opts
+}
+
+func handshake(ctx context.Context, conn *dtls.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return nil
 }
 
 func (d *Dialer) Run(ctx context.Context, pr backends.ProtocolRunner) error {
-	addr := net.JoinHostPort(d.DestAddr.String(), strconv.Itoa(int(d.DestPort)))
-	dtlsConfig := d.getDtlsConfig(ctx)
+	addr := &net.UDPAddr{IP: d.DestAddr, Port: int(d.DestPort)}
+	opts := d.options()
 	go backends.RunDialer(ctx, pr, d.Cost, func() (backends.BackendConnection, error) {
 		log.Debugf("dtls dialing %s", addr)
-		d := net.Dialer{
-			Timeout: 30 * time.Second,
-		}
-		conn, err := d.DialContext(ctx, "udp", addr)
+		conn, err := dtls.DialWithOptions("udp", addr, opts...)
 		if err != nil {
 			return nil, err
 		}
-		conn, err = dtls.ClientWithContext(ctx, conn, dtlsConfig)
-		if err != nil {
+		if err := handshake(ctx, conn); err != nil {
 			return nil, err
 		}
 		go func() {
@@ -193,60 +189,55 @@ type Listener struct {
 	Certificate       tls.Certificate
 }
 
-func (l *Listener) getDtlsConfig(ctx context.Context) *dtls.Config {
-	var c *dtls.Config
+func (l *Listener) options() []dtls.ServerOption {
 	if l.PSK != "" {
-		c = &dtls.Config{
-			CipherSuites:         []dtls.CipherSuiteID{dtls.TLS_PSK_WITH_AES_128_GCM_SHA256},
-			ExtendedMasterSecret: dtls.RequireExtendedMasterSecret,
-			PSK: func(hint []byte) ([]byte, error) {
-				return []byte(l.PSK), nil
-			},
-			PSKIdentityHint: []byte("Connectopus DTLS"),
-			ConnectContextMaker: func() (context.Context, func()) {
-				return context.WithTimeout(ctx, 30*time.Second)
-			},
-		}
-	} else {
-		c = &dtls.Config{
-			Certificates: []tls.Certificate{l.Certificate},
-			ClientCAs:    l.ClientCAs,
-			ConnectContextMaker: func() (context.Context, func()) {
-				return context.WithTimeout(ctx, 30*time.Second)
-			},
-		}
-		if l.RequireClientCert {
-			c.ClientAuth = dtls.RequireAndVerifyClientCert
+		return []dtls.ServerOption{
+			dtls.WithCipherSuites(dtls.TLS_PSK_WITH_AES_128_GCM_SHA256),
+			dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
+			dtls.WithPSK(func([]byte) ([]byte, error) { return []byte(l.PSK), nil }),
+			dtls.WithPSKIdentityHint([]byte("Connectopus DTLS")),
 		}
 	}
-	return c
+	opts := []dtls.ServerOption{
+		dtls.WithCertificates(l.Certificate),
+		dtls.WithClientCAs(l.ClientCAs),
+	}
+	if l.RequireClientCert {
+		opts = append(opts, dtls.WithClientAuth(dtls.RequireAndVerifyClientCert))
+	}
+	return opts
 }
 
 func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Addr, error) {
 	addr := &net.UDPAddr{IP: l.ListenAddr, Port: int(l.ListenPort)}
-	dtlsConfig := l.getDtlsConfig(ctx)
-	li, lerr := dtls.Listen("udp", addr, dtlsConfig)
+	li, err := dtls.ListenWithOptions("udp", addr, l.options()...)
+	if err != nil {
+		return nil, err
+	}
 	go func() {
 		<-ctx.Done()
 		_ = li.Close()
 	}()
-	if lerr != nil {
-		return nil, lerr
-	}
 	go backends.RunListener(ctx, pr, l.Cost, func() (backends.BackendConnection, error) {
-		conn, err := li.Accept()
-		if err != nil {
-			return nil, err
+		for {
+			conn, err := li.Accept()
+			if err != nil {
+				return nil, err
+			}
+			if err := handshake(ctx, conn.(*dtls.Conn)); err != nil {
+				log.Debugf("dtls handshake failed: %v", err)
+				continue
+			}
+			log.Debugf("dtls connection from %s", conn.RemoteAddr().String())
+			go func() {
+				<-ctx.Done()
+				_ = conn.Close()
+			}()
+			return &dtlsBackend{
+				conn:     conn,
+				isServer: true,
+			}, nil
 		}
-		log.Debugf("dtls connection from %s", conn.RemoteAddr().String())
-		go func() {
-			<-ctx.Done()
-			_ = conn.Close()
-		}()
-		return &dtlsBackend{
-			conn:     conn.(*dtls.Conn),
-			isServer: true,
-		}, nil
 	})
 	return li.Addr(), nil
 }
