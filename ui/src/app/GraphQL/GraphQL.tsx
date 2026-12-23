@@ -24,6 +24,7 @@ const GraphQLFrame: React.FunctionComponent<IGraphQLFrameProps> = (props) => (
   >
     <iframe
       src={props.url}
+      title="GraphQL API"
       style={{
         width: '100%',
         height: '100%',
@@ -46,7 +47,7 @@ const GraphQL: React.FunctionComponent = () => (
       if (value !== null) {
         const [activeNode] = value.activeNodeState;
         if (activeNode !== '') {
-          url = `/api?proxyTo=${activeNode}`;
+          url = `/api?proxyTo=${encodeURIComponent(activeNode)}`;
         }
       }
       return <GraphQLFrame url={url} />;

@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { Skeleton, PageSection } from '@patternfly/react-core';
 import { useQuery } from 'urql';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Cytoscape from 'cytoscape';
 import CytoscapeComponent from 'react-cytoscapejs';
 import nodeImage from '@app/images/node.png';
 import equal from 'fast-deep-equal/react';
 import cola from 'cytoscape-cola';
 
+// eslint-disable-next-line react-hooks/rules-of-hooks -- Cytoscape extension registration
 Cytoscape.use(cola);
 
 const statusQuery = `{
@@ -24,103 +25,120 @@ const statusQuery = `{
   }
 }`;
 
-interface ICytoscapeComponent {
-  data: Array<Record<string, unknown>> | undefined;
-  key: number;
-}
+const layout = {
+  name: 'cola',
+  animate: false,
+  edgeLength: (edge) => edge.data().edgeLength,
+};
 
-interface ICytoscapeRendered {
-  element: React.ReactElement;
-  key: number;
-}
+const stylesheet = [
+  {
+    selector: 'node',
+    style: {
+      width: 10,
+      height: 10,
+      'background-fit': 'contain',
+      label: 'data(label)',
+    },
+  },
+  {
+    selector: 'node[type="node"]',
+    style: {
+      'background-image': nodeImage,
+    },
+  },
+  {
+    selector: 'node[type="resource"]',
+    style: {
+      width: 5,
+      height: 5,
+    },
+  },
+  {
+    selector: 'node[label]',
+    style: {
+      'text-valign': 'bottom',
+      'text-halign': 'center',
+      'font-size': 5,
+    },
+  },
+  {
+    selector: 'edge',
+    style: {
+      width: 1,
+      'source-label': 'data(label)',
+      'source-text-offset': '15',
+      'line-color': 'darkgrey',
+      'font-size': 3,
+      'target-arrow-shape': 'triangle',
+    },
+  },
+];
 
-const cytoscapeComponent = (props: ICytoscapeComponent): ICytoscapeRendered => {
-  if (props.data === undefined) {
-    return { element: <React.Fragment></React.Fragment>, key: 0 };
-  }
-  return {
-    element: (
-      <CytoscapeComponent
-        key={props.key}
-        elements={props.data}
-        userPanningEnabled={false}
-        userZoomingEnabled={false}
-        boxSelectionEnabled={false}
-        autoungrabify={true}
-        autounselectify={true}
-        // layout={
-        //   {
-        //     name: 'cose-bilkent',
-        //     animate: false,
-        //     idealEdgeLength: 50,
-        //     weightAttr: "weight",
-        //   }
-        // }
-        layout={{
-          name: 'cola',
-          animate: false,
-          edgeLength: (edge) => {
-            return edge.data().edgeLength;
-          },
-        }}
-        autoFit={true}
-        style={{ width: '100%', height: '100%', minHeight: 'calc(100vh - 120px)' }}
-        stylesheet={[
-          {
-            selector: 'node',
-            style: {
-              width: 10,
-              height: 10,
-              'background-fit': 'contain',
-              label: 'data(label)',
-            },
-          },
-          {
-            selector: 'node[type="node"]',
-            style: {
-              'background-image': nodeImage,
-            },
-          },
-          {
-            selector: 'node[type="resource"]',
-            style: {
-              width: 5,
-              height: 5,
-            },
-          },
-          {
-            selector: 'node[label]',
-            style: {
-              'text-valign': 'bottom',
-              'text-halign': 'center',
-              'font-size': 5,
-            },
-          },
-          {
-            selector: 'edge',
-            style: {
-              width: 1,
-              'source-label': 'data(label)',
-              'source-text-offset': '15',
-              'line-color': 'darkgrey',
-              'font-size': 3,
-              'target-arrow-shape': 'triangle',
-            },
-          },
-        ]}
-      />
-    ),
-    key: props.key,
+interface IStatusData {
+  status: {
+    addr: string;
+    nodes: Array<{
+      name: string;
+      addr: string;
+      conns: Array<{ subnet: string; cost: number }>;
+    }>;
   };
+}
+
+const buildElements = (data: IStatusData | undefined): Record<string, unknown>[] => {
+  if (data === undefined) {
+    return [];
+  }
+  const nodes: Record<string, Array<{ addr: string; cost: number }>> = {};
+  const nodeNames: Record<string, string> = {};
+  for (const node of data.status.nodes) {
+    nodeNames[node.addr] = node.name;
+    nodes[node.addr] = node.conns.map((conn) => ({
+      addr: conn.subnet.replace(/\/128$/, ''),
+      cost: conn.cost,
+    }));
+  }
+  const nodeName = (addr: string) => {
+    const name = nodeNames[addr];
+    if (name === undefined) {
+      return `[${addr}]`;
+    }
+    return `${name} [${addr}]`;
+  };
+  const curMyNode = data.status.addr;
+  const elements: Record<string, unknown>[] = [];
+  for (const node in nodes) {
+    elements.push({
+      data: { id: node, label: nodeName(node), group: node, type: 'node' },
+      selected: node === curMyNode,
+    });
+  }
+  for (const node in nodes) {
+    for (const connNode of nodes[node]) {
+      let edgeLength = 50;
+      if (nodes[connNode.addr] === undefined) {
+        edgeLength = 25;
+        elements.push({ data: { id: connNode.addr, label: nodeName(connNode.addr), group: node, type: 'resource' } });
+      }
+      const edgeLabel = connNode.cost === 1.0 ? '' : `cost: ${connNode.cost}`;
+      elements.push({
+        data: {
+          id: `${node}-${connNode.addr}`,
+          source: node,
+          target: connNode.addr,
+          label: edgeLabel,
+          edgeLength,
+        },
+      });
+    }
+  }
+  return elements;
 };
 
 const Network: React.FunctionComponent = () => {
-  const [elementData, setElementData] = useState<Array<Record<string, unknown>> | undefined>(undefined);
-  const [myNode, setMyNode] = useState('');
-  const [graphKey, setGraphKey] = useState(1);
-  const [isPageLoading, setIsPageLoading] = useState(true);
-  const [renderedGraph, setRenderedGraph] = useState<ICytoscapeRendered | undefined>(undefined);
-  const [result, reexecuteQuery] = useQuery({
+  const [graphKey, setGraphKey] = useState(0);
+  const [result, reexecuteQuery] = useQuery<IStatusData>({
     query: statusQuery,
   });
   useEffect(() => {
@@ -131,90 +149,19 @@ const Network: React.FunctionComponent = () => {
     return () => clearTimeout(timerId);
   }, [result.fetching, reexecuteQuery]);
   useEffect(() => {
-    function handleResize() {
-      setGraphKey(graphKey + 1);
-    }
+    const handleResize = () => setGraphKey((key) => key + 1);
     window.addEventListener('resize', handleResize);
-    return () => {
-      window.removeEventListener('resize', handleResize);
-    };
-  });
-  if (!result.fetching && isPageLoading) {
-    setIsPageLoading(false);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const newElements = useMemo(() => buildElements(result.data), [result.data]);
+  const elementsRef = useRef(newElements);
+  if (!equal(elementsRef.current, newElements)) {
+    elementsRef.current = newElements;
   }
+  const elements = elementsRef.current;
 
-  const nodes = {};
-  const nodeNames = {};
-  let curMyNode = '';
-
-  const nodeName = (addr: string) => {
-    const name = nodeNames[addr];
-    if (name === undefined) {
-      return `[${addr}]`;
-    }
-    return `${name} [${addr}]`;
-  };
-
-  if (result.data !== undefined) {
-    for (const node in result.data['status']['nodes']) {
-      const nodeData = result.data['status']['nodes'][node];
-      nodeNames[nodeData['addr']] = nodeData['name'];
-      const nodeConns: Record<string, unknown>[] = [];
-      for (const conn in nodeData['conns']) {
-        const connData = nodeData['conns'][conn];
-        nodeConns.push({
-          addr: connData['subnet'].replace(/\/128$/, ''),
-          cost: connData['cost'],
-        });
-      }
-      nodes[nodeData['addr']] = nodeConns;
-    }
-    curMyNode = result.data['status']['addr'];
-  }
-
-  if (curMyNode != myNode) {
-    setMyNode(curMyNode);
-    setGraphKey(graphKey + 1);
-  }
-
-  const elements: Record<string, unknown>[] = [];
-  for (const node in nodes) {
-    const selected = node === curMyNode;
-    elements.push({ data: { id: node, label: nodeName(node), group: node, type: 'node' }, selected: selected });
-  }
-  for (const node in nodes) {
-    for (const i in nodes[node]) {
-      const connNode = nodes[node][i];
-      let edgeLength = 50;
-      if (nodes[connNode.addr] === undefined) {
-        edgeLength = 25;
-        elements.push({ data: { id: connNode.addr, label: nodeName(connNode.addr), group: node, type: 'resource' } });
-      }
-      let edgeLabel = `cost: ${connNode.cost}`;
-      if (connNode.cost === 1.0) {
-        edgeLabel = '';
-      }
-      elements.push({
-        data: {
-          id: `${node}-${connNode.addr}`,
-          source: node,
-          target: connNode.addr,
-          label: edgeLabel,
-          edgeLength: edgeLength,
-        },
-      });
-    }
-  }
-
-  const elementsChanged = !equal(elements, elementData);
-  if (renderedGraph === undefined || graphKey !== renderedGraph.key || elementsChanged) {
-    if (elementsChanged) {
-      setElementData(elements);
-    }
-    setRenderedGraph(cytoscapeComponent({ data: elementData, key: graphKey }));
-  }
-
-  if (isPageLoading) {
+  if (result.fetching && result.data === undefined) {
     return (
       <PageSection isFilled>
         <br />
@@ -232,9 +179,6 @@ const Network: React.FunctionComponent = () => {
         <p>{JSON.stringify(result.error)}</p>
       </PageSection>
     );
-  }
-  if (renderedGraph === undefined) {
-    return <PageSection isFilled></PageSection>;
   }
   return (
     <PageSection
@@ -255,7 +199,19 @@ const Network: React.FunctionComponent = () => {
           minHeight: 'calc(100vh - 120px)', // Make the graph container taller
         }}
       >
-        {renderedGraph.element}
+        <CytoscapeComponent
+          key={graphKey}
+          elements={elements}
+          userPanningEnabled={false}
+          userZoomingEnabled={false}
+          boxSelectionEnabled={false}
+          autoungrabify={true}
+          autounselectify={true}
+          layout={layout}
+          autoFit={true}
+          style={{ width: '100%', height: '100%', minHeight: 'calc(100vh - 120px)' }}
+          stylesheet={stylesheet}
+        />
       </div>
     </PageSection>
   );

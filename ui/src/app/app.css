@@ -5,21 +5,21 @@ html, body, #root {
   margin: 0;
 }
 
-.pf-c-content {
-  --pf-c-content--small--Color: red; /* changes all <small> color to red */
-  --pf-c-content--blockquote--BorderLeftColor: purple; /* changes all <blockquote> left border color to purple */
-  --pf-c-content--hr--BackgroundColor: lemonchiffon; /* changes a <hr> color to lemonchiffon */
+.pf-v6-c-content {
+  --pf-v6-c-content--small--Color: red; /* changes all <small> color to red */
+  --pf-v6-c-content--blockquote--BorderInlineStartColor: purple; /* changes all <blockquote> left border color to purple */
+  --pf-v6-c-content--hr--BackgroundColor: lemonchiffon; /* changes a <hr> color to lemonchiffon */
 }
 
-.pf-c-page__sidebar-body {
+.pf-v6-c-page__sidebar-body {
   min-height: 100%;
   display: flex;
 }
-.pf-c-page__sidebar-body > .pf-l-flex {
+.pf-v6-c-page__sidebar-body > .pf-v6-l-flex {
   flex-grow: 1;
 }
 
-.pf-c-code-editor, .pf-c-code-editor__main, .pf-c-code-editor__code {
+.pf-v6-c-code-editor, .pf-v6-c-code-editor__main, .pf-v6-c-code-editor__code {
   height: 100%;
 }
 

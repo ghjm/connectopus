@@ -1,5 +1,7 @@
-let eslint = require('@eslint/js');
-let tselint = require('typescript-eslint');
+const eslint = require('@eslint/js');
+const tselint = require('typescript-eslint');
+const react = require('eslint-plugin-react');
+const reactHooks = require('eslint-plugin-react-hooks');
 
 module.exports = [
   eslint.configs.recommended,
@@ -12,7 +14,21 @@ module.exports = [
         tsconfigRootDir: __dirname,
       },
     },
+    plugins: {
+      react,
+      'react-hooks': reactHooks,
+    },
+    settings: {
+      react: {
+        version: 'detect',
+      },
+    },
     rules: {
+      ...react.configs.flat.recommended.rules,
+      ...react.configs.flat['jsx-runtime'].rules,
+      'react/prop-types': 'off',
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
       // Disable overly strict rules for any types since this codebase uses GraphQL with dynamic data
       '@typescript-eslint/no-unsafe-assignment': 'off',
       '@typescript-eslint/no-unsafe-member-access': 'off',
@@ -34,7 +50,7 @@ module.exports = [
   },
   // Node.js configuration files
   {
-    files: ['*.js', '*.cjs', 'webpack.*.js', 'stylePaths.js'],
+    files: ['*.js', '*.cjs', 'webpack.*.js'],
     languageOptions: {
       globals: {
         require: 'readonly',
