@@ -615,7 +615,7 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		pc, err := NewPacketConn(ctx, p.n.sendRoutingOOB, nil, p.n.addr, 0)
+		pc, err := NewPacketConn(ctx, p.sendRoutingOOB, nil, p.n.addr, 0)
 		if err != nil {
 			log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
 			if !p.waitActiveRetry(ctx, &backoff) {
@@ -665,7 +665,7 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 }
 
 func (p *protoSession) runOOBServer(gen uint64, ctx context.Context) {
-	pc, err := NewPacketConn(ctx, p.n.sendRoutingOOB, nil, p.n.addr, 0)
+	pc, err := NewPacketConn(ctx, p.sendRoutingOOB, nil, p.n.addr, 0)
 	if err != nil {
 		log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
 		p.cancel()
@@ -1416,22 +1416,13 @@ func (n *netopus) SendOOB(msg *proto.OOBMessage) error {
 	return nil
 }
 
-// sendRoutingOOB sends a single RoutingOOB packet to a connected peer.
-func (n *netopus) sendRoutingOOB(msg *proto.OOBMessage) error {
-	var peerSess *protoSession
-	n.sessionInfo.WorkWithReadOnly(func(s sessInfo) {
-		si := s
-		peerSess = si[msg.DestAddr]
-	})
-	if peerSess == nil {
-		log.Debugf("routingOOB packet to unknown destination %s", msg.DestAddr.String())
-		return fmt.Errorf("routingOOB packet to unknown destination %s", msg.DestAddr.String())
-	}
+// KCP can flush during teardown after another session has taken over.
+func (p *protoSession) sendRoutingOOB(msg *proto.OOBMessage) error {
 	msgBytes, err := (*proto.RouteOOBMessage)(msg).Marshal()
 	if err != nil {
 		return fmt.Errorf("RouteOOB marshal error: %w", err)
 	}
-	return peerSess.sendSync(peerSess.ctx, msgBytes)
+	return p.sendSync(p.ctx, msgBytes)
 }
 
 // floodRoutingUpdate forwards a message to all neighbors except one (likely the one we received it from)

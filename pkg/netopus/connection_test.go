@@ -199,6 +199,32 @@ func sessionConnected(n *netopus, peer proto.IP) (*protoSession, bool) {
 	return sess, sess.connectionState.Get() == connectionStateConnected
 }
 
+func TestRoutingOOBStaysOnOwningSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	n := &netopus{}
+	peer := proto.ParseIP("fd00::2")
+	owner := &protoSession{n: n, ctx: ctx, writeChan: make(chan writeRequest)}
+	replacement := &protoSession{n: n, ctx: ctx, writeChan: make(chan writeRequest)}
+	n.sessionInfo.Set(sessInfo{peer: replacement})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- owner.sendRoutingOOB(&proto.OOBMessage{DestAddr: peer})
+	}()
+	select {
+	case req := <-owner.writeChan:
+		req.result <- nil
+	case <-replacement.writeChan:
+		t.Fatal("routing OOB packet went to the replacement session")
+	case err := <-done:
+		t.Fatalf("send returned before writing: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDuplicateSessions(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
