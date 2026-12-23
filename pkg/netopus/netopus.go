@@ -54,6 +54,11 @@ const (
 	connectionStateConnected
 )
 
+const (
+	initDeadline       = 10 * time.Second
+	oobStartupDeadline = 10 * time.Second
+)
+
 type configInfo struct {
 	configVersion   time.Time
 	configData      []byte
@@ -130,6 +135,8 @@ const (
 	evtActivate sessionEventKind = iota
 	evtDeactivate
 	evtOOBResult
+	evtSetOOBPacketConn
+	evtClearOOBPacketConn
 )
 
 type oobResult struct {
@@ -139,8 +146,11 @@ type oobResult struct {
 }
 
 type sessionEvent struct {
-	kind sessionEventKind
-	oob  *oobResult
+	kind  sessionEventKind
+	oob   *oobResult
+	gen   uint64
+	pc    *OOBPacketConn
+	reply chan bool
 }
 
 var errWriteQueueFull = errors.New("session write queue full")
@@ -168,6 +178,8 @@ type protoSession struct {
 	activeCtx    context.Context
 	activeCancel context.CancelFunc
 	activeGen    uint64
+	startTime    time.Time
+	activeStart  time.Time
 	lastActivity time.Time
 
 	remoteAddr         syncro.Var[proto.IP]
@@ -340,6 +352,10 @@ func (p *protoSession) writeLoop() {
 				}
 			}
 			if err != nil {
+				if errors.Is(err, backends.ErrExceedsMTU) {
+					log.Debugf("protocol write skipped: %s", err)
+					continue
+				}
 				if p.ctx.Err() == nil {
 					log.Warnf("protocol write error: %s", err)
 					p.cancel()
@@ -541,17 +557,40 @@ func (p *protoSession) clientOOBHandshake(conn net.Conn) (*bufio.Reader, error) 
 	return reader, nil
 }
 
-func (p *protoSession) setOOBPacketConn(pc *OOBPacketConn) {
-	old := p.oobRoutePacketConn.Get()
-	if old != nil && old != pc {
-		_ = old.Close()
+func (p *protoSession) publishOOBPacketConn(ctx context.Context, gen uint64, pc *OOBPacketConn) bool {
+	reply := make(chan bool, 1)
+	ev := sessionEvent{kind: evtSetOOBPacketConn, gen: gen, pc: pc, reply: reply}
+	select {
+	case p.events <- ev:
+	case <-ctx.Done():
+		return false
+	case <-p.ctx.Done():
+		return false
 	}
-	p.oobRoutePacketConn.Set(pc)
+	select {
+	case ok := <-reply:
+		return ok
+	case <-ctx.Done():
+		return false
+	case <-p.ctx.Done():
+		return false
+	}
 }
 
-func (p *protoSession) clearOOBPacketConn(pc *OOBPacketConn) {
-	if pc != nil && p.oobRoutePacketConn.Get() == pc {
-		p.oobRoutePacketConn.Set(nil)
+func (p *protoSession) clearOOBPacketConn(ctx context.Context, gen uint64, pc *OOBPacketConn) {
+	reply := make(chan bool, 1)
+	ev := sessionEvent{kind: evtClearOOBPacketConn, gen: gen, pc: pc, reply: reply}
+	select {
+	case p.events <- ev:
+	case <-ctx.Done():
+		return
+	case <-p.ctx.Done():
+		return
+	}
+	select {
+	case <-reply:
+	case <-ctx.Done():
+	case <-p.ctx.Done():
 	}
 }
 
@@ -584,13 +623,16 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 			}
 			continue
 		}
-		p.setOOBPacketConn(pc)
+		if !p.publishOOBPacketConn(ctx, gen, pc) {
+			_ = pc.Close()
+			return
+		}
 		orc, err := DialOOB(ctx, proto.OOBAddr{Host: p.remoteAddr.Get(), Port: 0}, pc)
 		if err != nil {
 			log.Debugf("%s: RoutingOOB dialing %s: error %s", p.n.addr.String(),
 				p.remoteAddr.Get().String(), err)
 			_ = pc.Close()
-			p.clearOOBPacketConn(pc)
+			p.clearOOBPacketConn(ctx, gen, pc)
 			if !p.waitActiveRetry(ctx, &backoff) {
 				return
 			}
@@ -602,7 +644,7 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 				p.remoteAddr.Get().String(), err)
 			_ = orc.Close()
 			_ = pc.Close()
-			p.clearOOBPacketConn(pc)
+			p.clearOOBPacketConn(ctx, gen, pc)
 			if ctx.Err() != nil {
 				return
 			}
@@ -616,7 +658,7 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 		case <-ctx.Done():
 			_ = orc.Close()
 			_ = pc.Close()
-			p.clearOOBPacketConn(pc)
+			p.clearOOBPacketConn(ctx, gen, pc)
 		}
 		return
 	}
@@ -629,19 +671,22 @@ func (p *protoSession) runOOBServer(gen uint64, ctx context.Context) {
 		p.cancel()
 		return
 	}
-	p.setOOBPacketConn(pc)
+	if !p.publishOOBPacketConn(ctx, gen, pc) {
+		_ = pc.Close()
+		return
+	}
 	li, err := ListenOOB(ctx, pc)
 	if err != nil {
 		log.Errorf("%s: OOB routing listen error: %s", p.n.addr.String(), err)
 		_ = pc.Close()
-		p.clearOOBPacketConn(pc)
+		p.clearOOBPacketConn(ctx, gen, pc)
 		p.cancel()
 		return
 	}
 	keep := false
 	defer func() {
 		if !keep {
-			p.clearOOBPacketConn(pc)
+			p.clearOOBPacketConn(ctx, gen, pc)
 		}
 	}()
 	for {
@@ -688,6 +733,7 @@ func (p *protoSession) startActive() {
 	p.activeGen++
 	gen := p.activeGen
 	ctx := p.activeCtx
+	p.activeStart = time.Now()
 	p.connectionState.Set(connectionStateInit)
 	if p.isOOBListener() {
 		p.wg.Add(1)
@@ -946,6 +992,26 @@ func (p *protoSession) handleEvent(ev sessionEvent) {
 			return
 		}
 		p.finalizeOOB(ev.oob)
+	case evtSetOOBPacketConn:
+		if ev.gen == p.activeGen && p.activeCtx != nil {
+			old := p.oobRoutePacketConn.Get()
+			if old != nil && old != ev.pc {
+				_ = old.Close()
+			}
+			p.oobRoutePacketConn.Set(ev.pc)
+			if ev.reply != nil {
+				ev.reply <- true
+			}
+		} else if ev.reply != nil {
+			ev.reply <- false
+		}
+	case evtClearOOBPacketConn:
+		if ev.gen == p.activeGen && p.oobRoutePacketConn.Get() == ev.pc {
+			p.oobRoutePacketConn.Set(nil)
+		}
+		if ev.reply != nil {
+			ev.reply <- true
+		}
 	}
 }
 
@@ -962,7 +1028,19 @@ func (p *protoSession) notifyActive(active bool) {
 
 func (p *protoSession) onTick() {
 	if !p.identified {
+		if time.Since(p.startTime) > initDeadline {
+			log.Warnf("%s: init timed out", p.n.addr.String())
+			p.cancel()
+			return
+		}
 		p.sendInit(false)
+		return
+	}
+	if p.active && p.connectionState.Get() != connectionStateConnected &&
+		time.Since(p.activeStart) > oobStartupDeadline {
+		log.Warnf("%s: OOB connection to %s timed out", p.n.addr.String(),
+			p.remoteAddr.Get().String())
+		p.cancel()
 		return
 	}
 	idle := time.Since(p.lastActivity)
@@ -976,7 +1054,8 @@ func (p *protoSession) onTick() {
 }
 
 func (p *protoSession) eventLoop() {
-	p.lastActivity = time.Now()
+	p.startTime = time.Now()
+	p.lastActivity = p.startTime
 	p.sendInit(false)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -1117,6 +1196,9 @@ func (n *netopus) activateSession(p *protoSession) (oldActive *protoSession, cha
 		}
 		pi.sessions[p] = struct{}{}
 		if pi.active == p {
+			return
+		}
+		if pi.active != nil && p.priority.compare(pi.active.priority) < 0 {
 			return
 		}
 		oldActive = pi.active
