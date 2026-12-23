@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,6 +36,7 @@ type netopus struct {
 	stack          netstack.NetStack
 	router         router.Router
 	sessionInfo    syncro.Var[sessInfo]
+	peers          syncro.Var[map[proto.IP]*peerInfo]
 	epoch          uint64
 	sequence       syncro.Var[uint64]
 	knownNodeInfo  syncro.Map[proto.IP, nodeInfo]
@@ -73,21 +76,106 @@ type externalNameInfo struct {
 // sessInfo stores information about sessions
 type sessInfo map[proto.IP]*protoSession
 
+type peerInfo struct {
+	sessions map[*protoSession]struct{}
+	active   *protoSession
+}
+
+type sessionPriority struct {
+	epochLow  uint64
+	epochHigh uint64
+	nonceLow  string
+	nonceHigh string
+}
+
+func newSessionPriority(localAddr, remoteAddr proto.IP, localEpoch, remoteEpoch uint64,
+	localNonce, remoteNonce string) sessionPriority {
+	if strings.Compare(string(localAddr), string(remoteAddr)) < 0 {
+		return sessionPriority{localEpoch, remoteEpoch, localNonce, remoteNonce}
+	}
+	return sessionPriority{remoteEpoch, localEpoch, remoteNonce, localNonce}
+}
+
+func (a sessionPriority) compare(b sessionPriority) int {
+	if c := compareUint64(a.epochLow, b.epochLow); c != 0 {
+		return c
+	}
+	if c := compareUint64(a.epochHigh, b.epochHigh); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.nonceLow, b.nonceLow); c != 0 {
+		return c
+	}
+	return strings.Compare(a.nonceHigh, b.nonceHigh)
+}
+
+func compareUint64(a, b uint64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+type writeRequest struct {
+	data   []byte
+	result chan error
+}
+
+type sessionEventKind int
+
+const (
+	evtActivate sessionEventKind = iota
+	evtDeactivate
+	evtOOBResult
+)
+
+type oobResult struct {
+	gen    uint64
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+type sessionEvent struct {
+	kind sessionEventKind
+	oob  *oobResult
+}
+
+var errWriteQueueFull = errors.New("session write queue full")
+
 // protoSession represents one running session of a protocol
 type protoSession struct {
-	n                  *netopus
-	ctx                context.Context
-	cancel             context.CancelFunc
-	conn               backends.BackendConnection
-	cost               float32
-	readChan           chan proto.Msg
+	n          *netopus
+	ctx        context.Context
+	cancel     context.CancelFunc
+	conn       backends.BackendConnection
+	cost       float32
+	localNonce string
+
+	readChan  chan proto.Msg
+	writeChan chan writeRequest
+	events    chan sessionEvent
+	wg        sync.WaitGroup
+
+	// Owned by the session event loop
+	identified   bool
+	remoteEpoch  uint64
+	remoteNonce  string
+	priority     sessionPriority
+	active       bool
+	activeCtx    context.Context
+	activeCancel context.CancelFunc
+	activeGen    uint64
+	lastActivity time.Time
+
 	remoteAddr         syncro.Var[proto.IP]
 	connectionState    syncro.Var[byte]
 	connStart          syncro.Var[time.Time]
-	lastInit           time.Time
 	oobRoutePacketConn syncro.Var[*OOBPacketConn]
-	oobRouteListener   syncro.Var[net.Listener]
 	oobRouteConn       syncro.Var[net.Conn]
+	routeUpdates       chan *proto.RoutingUpdate
 }
 
 // nodeInfo represents known information about a node
@@ -127,6 +215,7 @@ func New(ctx context.Context, addr proto.IP, name string, opts ...func(*npOpts))
 		stack:       stack,
 		router:      router.New(ctx, addr, 100*time.Millisecond),
 		sessionInfo: syncro.NewVar(make(sessInfo)),
+		peers:       syncro.NewVar(make(map[proto.IP]*peerInfo)),
 		//nolint: gosec // UnixNano is always positive, therefore no overflow here
 		epoch:         uint64(time.Now().UnixNano()),
 		sequence:      syncro.Var[uint64]{},
@@ -232,18 +321,459 @@ func (p *protoSession) backendReadLoop() {
 		select {
 		case <-p.ctx.Done():
 			return
-		case p.readChan <- data:
+		case p.readChan <- proto.Msg(data):
 		}
 	}
 }
 
-func (p *protoSession) routeReader() {
-	defer p.cancel()
-	orc := p.oobRouteConn.Get()
-	reader := bufio.NewReader(orc)
+func (p *protoSession) writeLoop() {
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case req := <-p.writeChan:
+			err := p.conn.WriteMessage(req.data)
+			if req.result != nil {
+				select {
+				case req.result <- err:
+				case <-p.ctx.Done():
+				}
+			}
+			if err != nil {
+				if p.ctx.Err() == nil {
+					log.Warnf("protocol write error: %s", err)
+					p.cancel()
+				}
+				return
+			}
+		}
+	}
+}
+
+func (p *protoSession) sendAsync(data []byte) error {
+	if p.ctx.Err() != nil {
+		return p.ctx.Err()
+	}
+	select {
+	case p.writeChan <- writeRequest{data: data}:
+		return nil
+	case <-p.ctx.Done():
+		return p.ctx.Err()
+	default:
+		return errWriteQueueFull
+	}
+}
+
+func (p *protoSession) sendSync(ctx context.Context, data []byte) error {
+	if p.ctx.Err() != nil {
+		return p.ctx.Err()
+	}
+	result := make(chan error, 1)
+	select {
+	case p.writeChan <- writeRequest{data: data, result: result}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.ctx.Done():
+		return p.ctx.Err()
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.ctx.Done():
+		return p.ctx.Err()
+	}
+}
+
+func (p *protoSession) sendControl(data []byte) {
+	err := p.sendAsync(data)
+	if err != nil && !errors.Is(err, errWriteQueueFull) && !errors.Is(err, context.Canceled) {
+		log.Warnf("protocol control write error: %s", err)
+	}
+}
+
+func (p *protoSession) sendInit(ack bool) {
+	im := &proto.InitMsg{
+		Version: proto.ProtocolVersion,
+		MyAddr:  p.n.addr,
+		Epoch:   p.n.epoch,
+		Nonce:   p.localNonce,
+		Ack:     ack,
+	}
+	data, err := im.Marshal()
+	if err != nil {
+		log.Errorf("error marshaling init message: %s", err)
+		return
+	}
+	p.sendControl(data)
+}
+
+func (p *protoSession) sendActivate() {
+	am := &proto.ActivateMsg{
+		MyAddr: p.n.addr,
+		Epoch:  p.n.epoch,
+		Nonce:  p.localNonce,
+	}
+	data, err := am.Marshal()
+	if err != nil {
+		log.Errorf("error marshaling activate message: %s", err)
+		return
+	}
+	p.sendControl(data)
+}
+
+func (p *protoSession) sendKeepaliveReply() {
+	kr := &proto.KeepaliveReplyMsg{}
+	data, err := kr.Marshal()
+	if err != nil {
+		log.Errorf("error marshaling keepalive reply: %s", err)
+		return
+	}
+	p.sendControl(data)
+}
+
+func (p *protoSession) sendKeepalive() {
+	km := &proto.KeepaliveMsg{}
+	data, err := km.Marshal()
+	if err != nil {
+		log.Errorf("error marshaling keepalive: %s", err)
+		return
+	}
+	p.sendControl(data)
+}
+
+func (p *protoSession) oobRoleKey() (proto.IP, proto.IP) {
+	return p.n.addr, p.remoteAddr.Get()
+}
+
+func (p *protoSession) isOOBListener() bool {
+	local, remote := p.oobRoleKey()
+	return strings.Compare(string(local), string(remote)) < 0
+}
+
+func (p *protoSession) oobHello(ack bool) *proto.OOBHelloMsg {
+	return &proto.OOBHelloMsg{
+		Version:     proto.ProtocolVersion,
+		MyAddr:      p.n.addr,
+		RemoteAddr:  p.remoteAddr.Get(),
+		MyEpoch:     p.n.epoch,
+		RemoteEpoch: p.remoteEpoch,
+		MyNonce:     p.localNonce,
+		RemoteNonce: p.remoteNonce,
+		Ack:         ack,
+	}
+}
+
+func (p *protoSession) validateOOBHello(h *proto.OOBHelloMsg) bool {
+	return h.Version == proto.ProtocolVersion &&
+		h.MyAddr.Equal(p.remoteAddr.Get()) &&
+		h.RemoteAddr.Equal(p.n.addr) &&
+		h.MyEpoch == p.remoteEpoch &&
+		h.RemoteEpoch == p.n.epoch &&
+		h.MyNonce == p.remoteNonce &&
+		h.RemoteNonce == p.localNonce
+}
+
+func writeJSONLine(conn net.Conn, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	n, err := conn.Write(data)
+	if err != nil {
+		return err
+	}
+	if n != len(data) {
+		return fmt.Errorf("short write")
+	}
+	return nil
+}
+
+func readJSONLine(reader *bufio.Reader, v any) error {
+	data, err := reader.ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func (p *protoSession) serverOOBHandshake(conn net.Conn) (*bufio.Reader, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = conn.SetReadDeadline(time.Time{})
+	}()
+	reader := bufio.NewReader(conn)
+	var hello proto.OOBHelloMsg
+	if err := readJSONLine(reader, &hello); err != nil {
+		return nil, err
+	}
+	if hello.Ack || !p.validateOOBHello(&hello) {
+		return nil, fmt.Errorf("invalid OOB hello")
+	}
+	if err := writeJSONLine(conn, p.oobHello(true)); err != nil {
+		return nil, err
+	}
+	return reader, nil
+}
+
+func (p *protoSession) clientOOBHandshake(conn net.Conn) (*bufio.Reader, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = conn.SetReadDeadline(time.Time{})
+	}()
+	if err := writeJSONLine(conn, p.oobHello(false)); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReader(conn)
+	var hello proto.OOBHelloMsg
+	if err := readJSONLine(reader, &hello); err != nil {
+		return nil, err
+	}
+	if !hello.Ack || !p.validateOOBHello(&hello) {
+		return nil, fmt.Errorf("invalid OOB ack")
+	}
+	return reader, nil
+}
+
+func (p *protoSession) setOOBPacketConn(pc *OOBPacketConn) {
+	old := p.oobRoutePacketConn.Get()
+	if old != nil && old != pc {
+		_ = old.Close()
+	}
+	p.oobRoutePacketConn.Set(pc)
+}
+
+func (p *protoSession) clearOOBPacketConn(pc *OOBPacketConn) {
+	if pc != nil && p.oobRoutePacketConn.Get() == pc {
+		p.oobRoutePacketConn.Set(nil)
+	}
+}
+
+func (p *protoSession) waitActiveRetry(ctx context.Context, backoff *time.Duration) bool {
+	timer := time.NewTimer(*backoff)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+	}
+	*backoff *= 2
+	if *backoff > 2*time.Second {
+		*backoff = 2 * time.Second
+	}
+	return true
+}
+
+func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
+	backoff := 100 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		pc, err := NewPacketConn(ctx, p.n.sendRoutingOOB, nil, p.n.addr, 0)
+		if err != nil {
+			log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
+			if !p.waitActiveRetry(ctx, &backoff) {
+				return
+			}
+			continue
+		}
+		p.setOOBPacketConn(pc)
+		orc, err := DialOOB(ctx, proto.OOBAddr{Host: p.remoteAddr.Get(), Port: 0}, pc)
+		if err != nil {
+			log.Debugf("%s: RoutingOOB dialing %s: error %s", p.n.addr.String(),
+				p.remoteAddr.Get().String(), err)
+			_ = pc.Close()
+			p.clearOOBPacketConn(pc)
+			if !p.waitActiveRetry(ctx, &backoff) {
+				return
+			}
+			continue
+		}
+		reader, err := p.clientOOBHandshake(orc)
+		if err != nil {
+			log.Debugf("%s: RoutingOOB handshake with %s failed: %s", p.n.addr.String(),
+				p.remoteAddr.Get().String(), err)
+			_ = orc.Close()
+			_ = pc.Close()
+			p.clearOOBPacketConn(pc)
+			if ctx.Err() != nil {
+				return
+			}
+			if !p.waitActiveRetry(ctx, &backoff) {
+				return
+			}
+			continue
+		}
+		select {
+		case p.events <- sessionEvent{kind: evtOOBResult, oob: &oobResult{gen: gen, conn: orc, reader: reader}}:
+		case <-ctx.Done():
+			_ = orc.Close()
+			_ = pc.Close()
+			p.clearOOBPacketConn(pc)
+		}
+		return
+	}
+}
+
+func (p *protoSession) runOOBServer(gen uint64, ctx context.Context) {
+	pc, err := NewPacketConn(ctx, p.n.sendRoutingOOB, nil, p.n.addr, 0)
+	if err != nil {
+		log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
+		p.cancel()
+		return
+	}
+	p.setOOBPacketConn(pc)
+	li, err := ListenOOB(ctx, pc)
+	if err != nil {
+		log.Errorf("%s: OOB routing listen error: %s", p.n.addr.String(), err)
+		_ = pc.Close()
+		p.clearOOBPacketConn(pc)
+		p.cancel()
+		return
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			p.clearOOBPacketConn(pc)
+		}
+	}()
+	for {
+		orc, err := li.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Errorf("%s: RoutingOOB accept failed from %s: %s", p.n.addr.String(),
+				p.remoteAddr.Get().String(), err)
+			p.cancel()
+			return
+		}
+		reader, err := p.serverOOBHandshake(orc)
+		if err != nil {
+			log.Debugf("%s: RoutingOOB accept handshake failed from %s: %s", p.n.addr.String(),
+				p.remoteAddr.Get().String(), err)
+			_ = orc.Close()
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			_ = orc.Close()
+			return
+		}
+		select {
+		case p.events <- sessionEvent{kind: evtOOBResult, oob: &oobResult{gen: gen, conn: orc, reader: reader}}:
+			keep = true
+			return
+		case <-ctx.Done():
+			_ = orc.Close()
+			return
+		}
+	}
+}
+
+func (p *protoSession) startActive() {
+	if !p.active || !p.identified || p.activeCtx != nil {
+		return
+	}
+	p.activeCtx, p.activeCancel = context.WithCancel(p.ctx)
+	p.activeGen++
+	gen := p.activeGen
+	ctx := p.activeCtx
+	p.connectionState.Set(connectionStateInit)
+	if p.isOOBListener() {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.runOOBServer(gen, ctx)
+		}()
+	} else {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.runOOBClient(gen, ctx)
+		}()
+	}
+}
+
+func (p *protoSession) stopActive() {
+	if p.activeCancel != nil {
+		p.activeCancel()
+		p.activeCancel = nil
+	}
+	p.activeCtx = nil
+	if orc := p.oobRouteConn.Get(); orc != nil {
+		_ = orc.Close()
+		p.oobRouteConn.Set(nil)
+	}
+	if pc := p.oobRoutePacketConn.Get(); pc != nil {
+		_ = pc.Close()
+		p.oobRoutePacketConn.Set(nil)
+	}
+	p.connectionState.Set(connectionStateInit)
+	for {
+		select {
+		case <-p.routeUpdates:
+		default:
+			return
+		}
+	}
+}
+
+func (p *protoSession) finalizeOOB(res *oobResult) {
+	p.oobRouteConn.Set(res.conn)
+	p.connectionState.Set(connectionStateConnected)
+	p.connStart.Set(time.Now())
+	log.Infof("%s: connected to %s", p.n.addr.String(), p.remoteAddr.Get().String())
+	ctx := p.activeCtx
+	p.wg.Add(2)
+	go func() {
+		defer p.wg.Done()
+		p.routeReader(ctx, res.reader)
+	}()
+	go func() {
+		defer p.wg.Done()
+		p.routeWriter(ctx, res.conn)
+	}()
+	p.n.updateSender.RunWithin(100 * time.Millisecond)
+}
+
+func (p *protoSession) routeWriter(ctx context.Context, orc net.Conn) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case update := <-p.routeUpdates:
+			msgBytes, err := json.Marshal(update)
+			if err != nil {
+				log.Errorf("routing update marshal error: %s", err)
+				continue
+			}
+			msgBytes = append(msgBytes, '\n')
+			_, err = orc.Write(msgBytes)
+			if err != nil {
+				if ctx.Err() == nil && p.ctx.Err() == nil {
+					log.Warnf("routing update send error: %s", err)
+					p.cancel()
+				}
+				return
+			}
+		}
+	}
+}
+
+func (p *protoSession) routeReader(ctx context.Context, reader *bufio.Reader) {
 	for {
 		msgBytes, err := reader.ReadBytes('\n')
-		if p.ctx.Err() != nil {
+		if ctx.Err() != nil || p.ctx.Err() != nil {
 			return
 		}
 		var msg proto.RoutingUpdate
@@ -252,6 +782,7 @@ func (p *protoSession) routeReader() {
 		}
 		if err != nil {
 			log.Errorf("OOB route reader failure: %s", err)
+			p.cancel()
 			return
 		}
 		viaNode := p.remoteAddr.Get()
@@ -277,293 +808,335 @@ func (p *protoSession) routeReader() {
 	}
 }
 
-// sendInit sends an initialization message
-func (p *protoSession) sendInit() {
-	log.Debugf("%s: sending init message", p.n.addr.String())
-	cfb := make([]byte, 8)
-	n, err := rand.Read(cfb)
-	if err == nil && n != 8 {
-		err = fmt.Errorf("wrong number of random bytes read")
-	}
-	if err != nil {
-		log.Errorf("error getting random number: %s", err)
+func (p *protoSession) handleInit(msg *proto.InitMsg) {
+	if msg.Version != proto.ProtocolVersion {
+		log.Warnf("%s: unsupported protocol version %d from %s", p.n.addr.String(),
+			msg.Version, msg.MyAddr.String())
+		p.cancel()
 		return
 	}
-	var im []byte
-	im, err = (&proto.InitMsg{MyAddr: p.n.addr}).Marshal()
-	if err == nil {
-		err = p.conn.WriteMessage(im)
-	}
-	if err != nil {
-		log.Warnf("error sending init message: %s", err)
+	if !p.identified {
+		if msg.MyAddr.Equal(p.n.addr) {
+			log.Warnf("%s: connected to self", p.n.addr.String())
+			p.cancel()
+			return
+		}
+		p.remoteAddr.Set(msg.MyAddr)
+		p.remoteEpoch = msg.Epoch
+		p.remoteNonce = msg.Nonce
+		p.priority = newSessionPriority(p.n.addr, msg.MyAddr, p.n.epoch, msg.Epoch,
+			p.localNonce, msg.Nonce)
+		p.identified = true
+		log.Debugf("%s: identified peer %s on session %s", p.n.addr.String(),
+			msg.MyAddr.String(), p.localNonce)
+		oldActive, isActive, evicted := p.n.registerSession(p)
+		if oldActive != nil && oldActive != p {
+			oldActive.notifyActive(false)
+		}
+		if !msg.Ack {
+			p.sendInit(true)
+		}
+		for _, ev := range evicted {
+			if ev == p {
+				p.cancel()
+				return
+			}
+			ev.cancel()
+		}
+		if isActive {
+			p.active = true
+			p.startActive()
+		}
 		return
 	}
-	p.lastInit = time.Now()
-}
-
-// initSelect runs one instance of the main loop when the connection is not established
-func (p *protoSession) initSelect() bool {
-	if p.connectionState.Get() == connectionStateInit {
-		p.sendInit()
-		if p.conn.IsServer() {
-			p.oobRouteListener.WorkWith(func(_li *net.Listener) {
-				li := *_li
-				if li == nil {
-					opc, err := NewPacketConn(p.ctx, p.n.sendRoutingOOB, nil, p.n.addr, 0)
-					if err != nil {
-						opc = nil
-						log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
-						p.cancel()
-					}
-					p.oobRoutePacketConn.Set(opc)
-					li, err = ListenOOB(p.ctx, opc)
-					if err != nil {
-						li = nil
-						log.Errorf("%s: OOB routing listen error: %s", p.n.addr.String(), err)
-						p.cancel()
-					}
-				}
-				*_li = li
-			})
-		}
+	if !msg.MyAddr.Equal(p.remoteAddr.Get()) || msg.Epoch != p.remoteEpoch || msg.Nonce != p.remoteNonce {
+		log.Warnf("%s: session identity changed from %s", p.n.addr.String(),
+			p.remoteAddr.Get().String())
+		return
 	}
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case <-p.ctx.Done():
-		return false
-	case <-timer.C:
-		return false
-	case data := <-p.readChan:
-		msgAny, err := data.Unmarshal()
-		if err != nil {
-			return false
-		}
-		switch msg := msgAny.(type) {
-		case *proto.InitMsg:
-			var proceed = false
-			p.connectionState.WorkWith(func(state *byte) {
-				if *state == connectionStateInit {
-					proceed = true
-					*state = connectionStateConnecting
-				}
-			})
-			if !proceed {
-				return false
-			}
-			log.Debugf("%s: connecting to %s", p.n.addr.String(), msg.MyAddr.String())
-			p.remoteAddr.Set(msg.MyAddr)
-			p.n.sessionInfo.WorkWith(func(s *sessInfo) {
-				si := *s
-				oldSess, ok := si[msg.MyAddr]
-				if ok && oldSess != p {
-					log.Infof("%s: closing old connection to %s", p.n.addr.String(), msg.MyAddr.String())
-					oldSess.cancel()
-				}
-				si[msg.MyAddr] = p
-				*s = si
-			})
-			routeConnCancelChan := make(chan struct{})
-			routeConnTimer := time.NewTimer(5 * time.Second)
-			go func() {
-				select {
-				case <-p.ctx.Done():
-					routeConnTimer.Stop()
-				case <-routeConnCancelChan:
-					routeConnTimer.Stop()
-				case <-routeConnTimer.C:
-					p.cancel()
-				}
-			}()
-			finalizeConn := func(orc net.Conn) {
-				log.Debugf("%s: RoutingOOB connection succeeded to/from %s", p.n.addr.String(), msg.MyAddr.String())
-				p.oobRouteConn.Set(orc)
-				close(routeConnCancelChan)
-				p.connectionState.Set(connectionStateConnected)
-				p.connStart.Set(time.Now())
-				log.Infof("%s: connected to %s", p.n.addr.String(), msg.MyAddr.String())
-				go p.routeReader()
-				p.n.updateSender.RunWithin(100 * time.Millisecond)
-			}
-			if p.conn.IsServer() {
-				go func() {
-					li := p.oobRouteListener.Get()
-					if li != nil {
-						var orc net.Conn
-						log.Debugf("%s: RoutingOOB accepting connection from %s", p.n.addr.String(), msg.MyAddr.String())
-						orc, err = li.Accept()
-						if p.ctx.Err() != nil {
-							p.connectionState.Set(connectionStateInit)
-							return
-						}
-						if err != nil {
-							log.Errorf("%s: RoutingOOB accept failed from %s: %s", p.n.addr.String(), msg.MyAddr.String(), err)
-							p.cancel()
-							p.connectionState.Set(connectionStateInit)
-							return
-						}
-						finalizeConn(orc)
-					}
-				}()
-			} else {
-				go func() {
-					startTime := time.Now()
-					for {
-						log.Debugf("%s: RoutingOOB dialing %s", p.n.addr.String(), msg.MyAddr.String())
-						opc, err := NewPacketConn(p.ctx, p.n.sendRoutingOOB, nil, p.n.addr, 0)
-						if err != nil {
-							opc = nil
-							log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
-							p.cancel()
-						}
-						var orc net.Conn
-						orc, err = DialOOB(p.ctx, proto.OOBAddr{Host: msg.MyAddr, Port: 0}, opc)
-						if err == nil {
-							p.oobRoutePacketConn.Set(opc)
-							finalizeConn(orc)
-							return
-						}
-						log.Debugf("%s: RoutingOOB dialing %s: error %s", p.n.addr.String(), msg.MyAddr.String(), err)
-						t := time.NewTimer(100 * time.Millisecond)
-						select {
-						case <-p.ctx.Done():
-							t.Stop()
-							p.connectionState.Set(connectionStateInit)
-							return
-						case <-t.C:
-						}
-						if time.Now().After(startTime.Add(5 * time.Second)) {
-							log.Debugf("%s: RoutingOOB dialing %s: giving up", p.n.addr.String(), msg.MyAddr.String())
-							p.connectionState.Set(connectionStateInit)
-							return
-						}
-					}
-				}()
-			}
-			return true
-		case *proto.RouteOOBMessage:
-			opc := p.oobRoutePacketConn.Get()
-			if opc != nil {
-				oobMsg := (*proto.OOBMessage)(msg)
-				err := opc.IncomingPacket(oobMsg)
-				if err != nil {
-					log.Warnf("OOB error from %s:%d to %s:%d: %s",
-						msg.SourceAddr, msg.SourcePort, msg.DestAddr, msg.DestPort, err)
-				}
-			}
-			return true
-		case *proto.KeepaliveMsg:
-			kr := &proto.KeepaliveReplyMsg{}
-			ka, _ := kr.Marshal()
-			_ = p.conn.WriteMessage(ka)
-			return true
-		case *proto.KeepaliveReplyMsg:
-			return true
-		default:
-			log.Debugf("%s: received non-init message while in init mode", p.n.addr.String())
-		}
-		return false
+	if !msg.Ack {
+		p.sendInit(true)
 	}
 }
 
-// mainSelect runs one instance of the main loop when the connection is established
-func (p *protoSession) mainSelect() bool {
-	select {
-	case <-p.ctx.Done():
-		return false
-	case data := <-p.readChan:
-		msgAny, err := data.Unmarshal()
-		if err != nil {
-			log.Warnf("packet unmarshaling error: %s", err)
-			return false
-		}
-		switch msg := msgAny.(type) {
-		case []byte:
+func (p *protoSession) handleActivate(msg *proto.ActivateMsg) {
+	if !p.identified || !msg.MyAddr.Equal(p.remoteAddr.Get()) ||
+		msg.Epoch != p.remoteEpoch || msg.Nonce != p.remoteNonce {
+		log.Warnf("%s: activate message does not match session", p.n.addr.String())
+		return
+	}
+	oldActive, changed := p.n.activateSession(p)
+	if oldActive != nil && oldActive != p {
+		oldActive.notifyActive(false)
+	}
+	if changed && !p.active {
+		p.active = true
+		p.startActive()
+	}
+}
+
+func (p *protoSession) handleMessage(data proto.Msg) {
+	msgAny, err := data.Unmarshal()
+	if err != nil {
+		log.Warnf("packet unmarshaling error: %s", err)
+		return
+	}
+	p.lastActivity = time.Now()
+	switch msg := msgAny.(type) {
+	case *proto.InitMsg:
+		p.handleInit(msg)
+	case *proto.ActivateMsg:
+		p.handleActivate(msg)
+	case *proto.KeepaliveMsg:
+		p.sendKeepaliveReply()
+	case *proto.KeepaliveReplyMsg:
+	case []byte:
+		if p.active && p.connectionState.Get() == connectionStateConnected {
 			err = p.n.SendPacket(data)
 			if err != nil && !errors.Is(err, context.Canceled) {
 				log.Warnf("packet sending error: %s", err)
 			}
-			return true
-		case *proto.InitMsg:
-			log.Debugf("%s: received init message from %s while in main loop", p.n.addr.String(),
-				p.remoteAddr.Get().String())
-			if time.Since(p.lastInit) > 2*time.Second {
-				p.connectionState.Set(connectionStateInit)
-			}
-			return false
-		case *proto.OOBMessage:
+		}
+	case *proto.OOBMessage:
+		if p.active && p.connectionState.Get() == connectionStateConnected {
 			err = p.n.SendOOB(msg)
-			if err != nil {
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrBusy) {
 				log.Warnf("OOB error from %s:%d to %s:%d: %s",
 					msg.SourceAddr, msg.SourcePort, msg.DestAddr, msg.DestPort, err)
 			}
-			return true
-		case *proto.RouteOOBMessage:
+		}
+	case *proto.RouteOOBMessage:
+		if p.active {
 			opc := p.oobRoutePacketConn.Get()
 			if opc != nil {
 				oobMsg := (*proto.OOBMessage)(msg)
 				err = opc.IncomingPacket(oobMsg)
-				if err != nil {
+				if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrBusy) {
 					log.Warnf("OOB error from %s:%d to %s:%d: %s",
 						msg.SourceAddr, msg.SourcePort, msg.DestAddr, msg.DestPort, err)
 				}
 			}
-			return true
-		case *proto.KeepaliveMsg:
-			kr := &proto.KeepaliveReplyMsg{}
-			ka, _ := kr.Marshal()
-			_ = p.conn.WriteMessage(ka)
-			return true
-		case *proto.KeepaliveReplyMsg:
-			return true
 		}
+	default:
+		log.Debugf("%s: received unexpected message type", p.n.addr.String())
 	}
-	return false
 }
 
-// protoLoop is the main protocol loop
-func (p *protoSession) protoLoop() {
-	defer func() {
+func (p *protoSession) handleEvent(ev sessionEvent) {
+	switch ev.kind {
+	case evtActivate:
+		if p.active {
+			return
+		}
+		p.active = true
+		p.sendActivate()
+		p.startActive()
+	case evtDeactivate:
+		if !p.active {
+			return
+		}
+		p.active = false
+		p.stopActive()
+	case evtOOBResult:
+		if ev.oob == nil {
+			return
+		}
+		if !p.active || ev.oob.gen != p.activeGen || p.activeCtx == nil {
+			_ = ev.oob.conn.Close()
+			return
+		}
+		p.finalizeOOB(ev.oob)
+	}
+}
+
+func (p *protoSession) notifyActive(active bool) {
+	ev := sessionEvent{kind: evtDeactivate}
+	if active {
+		ev.kind = evtActivate
+	}
+	select {
+	case p.events <- ev:
+	case <-p.ctx.Done():
+	}
+}
+
+func (p *protoSession) onTick() {
+	if !p.identified {
+		p.sendInit(false)
+		return
+	}
+	idle := time.Since(p.lastActivity)
+	if idle > 7*time.Second {
+		log.Warnf("%s: closing connection to %s due to inactivity", p.n.addr.String(),
+			p.remoteAddr.Get().String())
 		p.cancel()
-	}()
-	lastActivity := syncro.Var[time.Time]{}
-	go func() {
-		km := &proto.KeepaliveMsg{}
-		ka, _ := km.Marshal()
-		for {
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-p.ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-				lA := time.Since(lastActivity.Get())
-				if lA > 7*time.Second {
-					log.Warnf("%s: closing connection to %s due to inactivity", p.n.addr.String(), p.remoteAddr.Get().String())
-					p.cancel()
-				} else if lA > 3*time.Second {
-					err := p.conn.WriteMessage(ka)
-					if err != nil && p.ctx.Err() == nil {
-						log.Warnf("keepalive write error: %s", err)
+	} else if idle > 3*time.Second {
+		p.sendKeepalive()
+	}
+}
+
+func (p *protoSession) eventLoop() {
+	p.lastActivity = time.Now()
+	p.sendInit(false)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case ev := <-p.events:
+			p.handleEvent(ev)
+		case data := <-p.readChan:
+			p.handleMessage(data)
+		case <-ticker.C:
+			p.onTick()
+		}
+	}
+}
+
+func (p *protoSession) queueRoutingUpdate(update *proto.RoutingUpdate) {
+	if p.connectionState.Get() != connectionStateConnected {
+		return
+	}
+	select {
+	case p.routeUpdates <- update:
+	default:
+		select {
+		case <-p.routeUpdates:
+		default:
+		}
+		select {
+		case p.routeUpdates <- update:
+		default:
+		}
+	}
+}
+
+func (n *netopus) setActiveSessionLocked(addr proto.IP, oldSess, newSess *protoSession) {
+	n.sessionInfo.WorkWith(func(s *sessInfo) {
+		si := *s
+		if oldSess != nil && si[addr] == oldSess {
+			delete(si, addr)
+		}
+		if newSess != nil {
+			si[addr] = newSess
+		}
+		*s = si
+	})
+}
+
+func (n *netopus) registerSession(p *protoSession) (oldActive *protoSession, isActive bool, evicted []*protoSession) {
+	addr := p.remoteAddr.Get()
+	n.peers.WorkWith(func(_peers *map[proto.IP]*peerInfo) {
+		peers := *_peers
+		pi := peers[addr]
+		if pi == nil {
+			pi = &peerInfo{sessions: make(map[*protoSession]struct{})}
+			peers[addr] = pi
+		}
+		if _, ok := pi.sessions[p]; ok {
+			isActive = pi.active == p
+			return
+		}
+		pi.sessions[p] = struct{}{}
+		if pi.active == nil || p.priority.compare(pi.active.priority) > 0 {
+			oldActive = pi.active
+			pi.active = p
+			n.setActiveSessionLocked(addr, oldActive, p)
+			isActive = true
+		}
+		if len(pi.sessions) > 2 {
+			var worst *protoSession
+			for s := range pi.sessions {
+				if worst == nil || s.priority.compare(worst.priority) < 0 {
+					worst = s
+				}
+			}
+			if worst != nil {
+				delete(pi.sessions, worst)
+				evicted = append(evicted, worst)
+				if pi.active == worst {
+					var best *protoSession
+					for s := range pi.sessions {
+						if best == nil || s.priority.compare(best.priority) > 0 {
+							best = s
+						}
 					}
+					oldActive = pi.active
+					pi.active = best
+					n.setActiveSessionLocked(addr, worst, best)
+					isActive = best == p
 				}
 			}
 		}
-	}()
-	for {
-		var activity bool
-		if p.connectionState.Get() == connectionStateConnected {
-			activity = p.mainSelect()
-		} else {
-			activity = p.initSelect()
-		}
-		if activity {
-			lastActivity.Set(time.Now())
-		}
-		if p.ctx.Err() != nil {
+	})
+	return
+}
+
+func (n *netopus) unregisterSession(p *protoSession) (newActive *protoSession) {
+	addr := p.remoteAddr.Get()
+	if len(addr) == 0 {
+		return nil
+	}
+	n.peers.WorkWith(func(_peers *map[proto.IP]*peerInfo) {
+		peers := *_peers
+		pi := peers[addr]
+		if pi == nil {
 			return
 		}
+		if _, ok := pi.sessions[p]; !ok {
+			return
+		}
+		delete(pi.sessions, p)
+		if pi.active == p {
+			var best *protoSession
+			for s := range pi.sessions {
+				if best == nil || s.priority.compare(best.priority) > 0 {
+					best = s
+				}
+			}
+			pi.active = best
+			n.setActiveSessionLocked(addr, p, best)
+			newActive = best
+		}
+		if len(pi.sessions) == 0 {
+			delete(peers, addr)
+		}
+	})
+	return
+}
+
+func (n *netopus) activateSession(p *protoSession) (oldActive *protoSession, changed bool) {
+	addr := p.remoteAddr.Get()
+	n.peers.WorkWith(func(_peers *map[proto.IP]*peerInfo) {
+		peers := *_peers
+		pi := peers[addr]
+		if pi == nil {
+			pi = &peerInfo{sessions: make(map[*protoSession]struct{})}
+			peers[addr] = pi
+		}
+		pi.sessions[p] = struct{}{}
+		if pi.active == p {
+			return
+		}
+		oldActive = pi.active
+		pi.active = p
+		n.setActiveSessionLocked(addr, oldActive, p)
+		changed = true
+	})
+	return
+}
+
+func randomNonce() (string, error) {
+	b := make([]byte, 8)
+	n, err := rand.Read(b)
+	if err != nil {
+		return "", err
 	}
+	if n != len(b) {
+		return "", fmt.Errorf("wrong number of random bytes read")
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // RunProtocol runs the Netopus protocol over a given backend connection
@@ -572,32 +1145,43 @@ func (n *netopus) RunProtocol(ctx context.Context, cost float32, conn backends.B
 		cost = 1.0
 	}
 	protoCtx, protoCancel := context.WithCancel(ctx)
-	defer func() {
+	localNonce, err := randomNonce()
+	if err != nil {
+		log.Errorf("error getting random number: %s", err)
 		protoCancel()
-	}()
-	p := &protoSession{
-		n:        n,
-		ctx:      protoCtx,
-		cancel:   protoCancel,
-		conn:     conn,
-		cost:     cost,
-		readChan: make(chan proto.Msg),
+		_ = conn.Close()
+		return
 	}
-	defer func() {
-		n.sessionInfo.WorkWith(func(s *sessInfo) {
-			si := *s
-			for k, v := range si {
-				if v == p {
-					delete(si, k)
-				}
-			}
-			*s = si
-		})
-		n.updateSender.RunWithin(100 * time.Millisecond)
+	p := &protoSession{
+		n:            n,
+		ctx:          protoCtx,
+		cancel:       protoCancel,
+		conn:         conn,
+		cost:         cost,
+		localNonce:   localNonce,
+		readChan:     make(chan proto.Msg),
+		writeChan:    make(chan writeRequest, 256),
+		events:       make(chan sessionEvent, 64),
+		routeUpdates: make(chan *proto.RoutingUpdate, 32),
+	}
+	p.wg.Add(2)
+	go func() {
+		defer p.wg.Done()
+		p.backendReadLoop()
 	}()
-	go p.backendReadLoop()
-	go p.protoLoop()
-	<-protoCtx.Done()
+	go func() {
+		defer p.wg.Done()
+		p.writeLoop()
+	}()
+	p.eventLoop()
+	p.stopActive()
+	_ = p.conn.Close()
+	p.cancel()
+	p.wg.Wait()
+	if promoted := n.unregisterSession(p); promoted != nil {
+		promoted.notifyActive(true)
+	}
+	n.updateSender.RunWithin(100 * time.Millisecond)
 }
 
 // netStackReadLoop reads packets from the netstack and processes them
@@ -701,12 +1285,10 @@ func (n *netopus) SendPacket(packet []byte) error {
 	if nextHopSess == nil {
 		return fmt.Errorf("no connection to next hop %s", nextHop)
 	}
-	go func() {
-		err := nextHopSess.conn.WriteMessage(packet)
-		if err != nil && n.ctx.Err() == nil {
-			log.Warnf("packet write error: %s", err)
-		}
-	}()
+	err = nextHopSess.sendAsync(packet)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errWriteQueueFull) {
+		log.Warnf("packet write error: %s", err)
+	}
 	return nil
 }
 
@@ -718,10 +1300,7 @@ func (n *netopus) SendOOB(msg *proto.OOBMessage) error {
 		if !ok {
 			return fmt.Errorf("OOB port unreachable")
 		}
-		go func() {
-			_ = pc.IncomingPacket(msg)
-		}()
-		return nil
+		return pc.IncomingPacket(msg)
 	}
 
 	// Packet is being forwarded, so check the hop count
@@ -748,12 +1327,10 @@ func (n *netopus) SendOOB(msg *proto.OOBMessage) error {
 	if err != nil {
 		return fmt.Errorf("OOB marshal error: %w", err)
 	}
-	go func() {
-		err := nextHopSess.conn.WriteMessage(msgBytes)
-		if err != nil && n.ctx.Err() == nil {
-			log.Warnf("packet write error: %s", err)
-		}
-	}()
+	err = nextHopSess.sendAsync(msgBytes)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errWriteQueueFull) {
+		log.Warnf("packet write error: %s", err)
+	}
 	return nil
 }
 
@@ -765,20 +1342,14 @@ func (n *netopus) sendRoutingOOB(msg *proto.OOBMessage) error {
 		peerSess = si[msg.DestAddr]
 	})
 	if peerSess == nil {
-		log.Warnf("routingOOB packet to unknown destination %s", msg.DestAddr.String())
-		return nil
+		log.Debugf("routingOOB packet to unknown destination %s", msg.DestAddr.String())
+		return fmt.Errorf("routingOOB packet to unknown destination %s", msg.DestAddr.String())
 	}
 	msgBytes, err := (*proto.RouteOOBMessage)(msg).Marshal()
 	if err != nil {
 		return fmt.Errorf("RouteOOB marshal error: %w", err)
 	}
-	go func() {
-		err := peerSess.conn.WriteMessage(msgBytes)
-		if err != nil && n.ctx.Err() == nil {
-			log.Warnf("packet write error: %s", err)
-		}
-	}()
-	return nil
+	return peerSess.sendSync(peerSess.ctx, msgBytes)
 }
 
 // floodRoutingUpdate forwards a message to all neighbors except one (likely the one we received it from)
@@ -789,19 +1360,7 @@ func (n *netopus) floodRoutingUpdate(update *proto.RoutingUpdate, except *proto.
 				continue
 			}
 			if sess.connectionState.Get() == connectionStateConnected {
-				go func(sess *protoSession) {
-					orc := sess.oobRouteConn.Get()
-					if orc != nil {
-						msgBytes, err := json.Marshal(update)
-						if err == nil {
-							msgBytes = append(msgBytes, '\n')
-							_, err = orc.Write(msgBytes)
-						}
-						if err != nil && n.ctx.Err() == nil {
-							log.Warnf("routing update send error: %s", err)
-						}
-					}
-				}(sess)
+				sess.queueRoutingUpdate(update)
 			}
 		}
 	})

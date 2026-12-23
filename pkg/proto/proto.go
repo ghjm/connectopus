@@ -23,12 +23,38 @@ const (
 	MsgTypeOOB            MsgType = 3
 	MsgTypeKeepalive      MsgType = 4
 	MsgTypeKeepaliveReply MsgType = 5
-	MaxMsgType            MsgType = 5
+	MsgTypeActivate       MsgType = 6
+	MaxMsgType            MsgType = 6
 )
+
+const ProtocolVersion uint32 = 1
 
 // InitMsg is a message type sent at connection initialization time
 type InitMsg struct {
+	Version uint32
+	MyAddr  IP
+	Epoch   uint64
+	Nonce   string
+	Ack     bool
+}
+
+// ActivateMsg tells a peer that a session should become the active session for this node pair
+type ActivateMsg struct {
 	MyAddr IP
+	Epoch  uint64
+	Nonce  string
+}
+
+// OOBHelloMsg is exchanged over an OOB stream to confirm that it is established
+type OOBHelloMsg struct {
+	Version     uint32
+	MyAddr      IP
+	RemoteAddr  IP
+	MyEpoch     uint64
+	RemoteEpoch uint64
+	MyNonce     string
+	RemoteNonce string
+	Ack         bool
 }
 
 // RoutingNodes stores the known connection information for a network of nodes
@@ -109,6 +135,8 @@ func (m Msg) Unmarshal() (any, error) {
 		return unmarshalMsg(&KeepaliveMsg{})
 	case MsgTypeKeepaliveReply:
 		return unmarshalMsg(&KeepaliveReplyMsg{})
+	case MsgTypeActivate:
+		return unmarshalMsg(&ActivateMsg{})
 	}
 	return nil, ErrUnknownMessageType
 }
@@ -144,6 +172,15 @@ func (m *KeepaliveMsg) Marshal() ([]byte, error) {
 // Marshal marshals a KeepaliveReplyMsg to a []byte
 func (m *KeepaliveReplyMsg) Marshal() ([]byte, error) {
 	d, err := marshalMsg(m, MsgTypeKeepaliveReply)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// Marshal marshals an ActivateMsg to a []byte
+func (m *ActivateMsg) Marshal() ([]byte, error) {
+	d, err := marshalMsg(m, MsgTypeActivate)
 	if err != nil {
 		return nil, err
 	}

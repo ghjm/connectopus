@@ -114,10 +114,6 @@ func (d *Dialer) Run(ctx context.Context, pr backends.ProtocolRunner) error {
 		if err := handshake(ctx, conn); err != nil {
 			return nil, err
 		}
-		go func() {
-			<-ctx.Done()
-			_ = conn.Close()
-		}()
 		return &dtlsBackend{
 			conn:     conn,
 			isServer: false,
@@ -218,23 +214,51 @@ func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Add
 		<-ctx.Done()
 		_ = li.Close()
 	}()
-	go backends.RunListener(ctx, pr, l.Cost, func() (backends.BackendConnection, error) {
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	resChan := make(chan acceptResult, 16)
+	go func() {
+		sem := make(chan struct{}, 16)
 		for {
 			conn, err := li.Accept()
 			if err != nil {
-				return nil, err
+				select {
+				case resChan <- acceptResult{err: err}:
+				case <-ctx.Done():
+				}
+				return
 			}
-			if err := handshake(ctx, conn.(*dtls.Conn)); err != nil {
-				log.Debugf("dtls handshake failed: %v", err)
-				continue
+			sem <- struct{}{}
+			go func(conn net.Conn) {
+				defer func() {
+					<-sem
+				}()
+				if err := handshake(ctx, conn.(*dtls.Conn)); err != nil {
+					log.Debugf("dtls handshake failed: %v", err)
+					_ = conn.Close()
+					return
+				}
+				log.Debugf("dtls connection from %s", conn.RemoteAddr().String())
+				select {
+				case resChan <- acceptResult{conn: conn}:
+				case <-ctx.Done():
+					_ = conn.Close()
+				}
+			}(conn)
+		}
+	}()
+	go backends.RunListener(ctx, pr, l.Cost, func() (backends.BackendConnection, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case res := <-resChan:
+			if res.err != nil {
+				return nil, res.err
 			}
-			log.Debugf("dtls connection from %s", conn.RemoteAddr().String())
-			go func() {
-				<-ctx.Done()
-				_ = conn.Close()
-			}()
 			return &dtlsBackend{
-				conn:     conn,
+				conn:     res.conn,
 				isServer: true,
 			}, nil
 		}

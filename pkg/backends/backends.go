@@ -58,8 +58,12 @@ func RunDialer(ctx context.Context, pr ProtocolRunner, cost float32, dialer Conn
 			log.Debugf("dialer error: %s", err)
 			continue
 		}
-		nextTimeout = 0
 		pr.RunProtocol(ctx, cost, conn)
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		nextTimeout = 200 * time.Millisecond
 	}
 }
 
@@ -76,6 +80,11 @@ func RunListener(ctx context.Context, pr ProtocolRunner, cost float32, acceptor 
 			}
 			return
 		}
-		go pr.RunProtocol(ctx, cost, conn)
+		go func() {
+			defer func() {
+				_ = conn.Close()
+			}()
+			pr.RunProtocol(ctx, cost, conn)
+		}()
 	}
 }
