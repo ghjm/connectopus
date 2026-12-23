@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"github.com/ghjm/connectopus/pkg/backends"
+	"github.com/ghjm/golib/pkg/syncro"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -14,9 +16,9 @@ type pairBackend struct {
 	cancel        context.CancelFunc
 	mtu           int
 	readChan      chan []byte
-	readDeadline  time.Time
+	readDeadline  syncro.Var[time.Time]
 	sendChan      chan []byte
-	writeDeadline time.Time
+	writeDeadline syncro.Var[time.Time]
 	isServer      bool
 }
 
@@ -28,7 +30,7 @@ func (b *pairBackend) WriteMessage(data []byte) error {
 	if len(data) > b.mtu {
 		return fmt.Errorf("exceeds MTU")
 	}
-	wd := b.writeDeadline
+	wd := b.writeDeadline.Get()
 	var timeChan <-chan time.Time
 	if !wd.IsZero() {
 		timer := time.NewTimer(time.Until(wd))
@@ -46,7 +48,7 @@ func (b *pairBackend) WriteMessage(data []byte) error {
 }
 
 func (b *pairBackend) ReadMessage() ([]byte, error) {
-	rd := b.readDeadline
+	rd := b.readDeadline.Get()
 	var timeChan <-chan time.Time
 	if !rd.IsZero() {
 		timer := time.NewTimer(time.Until(rd))
@@ -70,12 +72,12 @@ func (b *pairBackend) Close() error {
 }
 
 func (b *pairBackend) SetReadDeadline(t time.Time) error {
-	b.readDeadline = t
+	b.readDeadline.Set(t)
 	return nil
 }
 
 func (b *pairBackend) SetWriteDeadline(t time.Time) error {
-	b.writeDeadline = t
+	b.writeDeadline.Set(t)
 	return nil
 }
 
@@ -84,30 +86,48 @@ func (b *pairBackend) IsServer() bool {
 }
 
 func RunPair(ctx context.Context, pr1 backends.ProtocolRunner, pr2 backends.ProtocolRunner, mtu int) error {
-	pairCtx, pairCancel := context.WithCancel(ctx)
-	pair1to2chan := make(chan []byte)
-	pair2to1chan := make(chan []byte)
-	pair1 := &pairBackend{
-		ctx:           pairCtx,
-		cancel:        pairCancel,
-		mtu:           mtu,
-		readChan:      pair2to1chan,
-		readDeadline:  time.Time{},
-		sendChan:      pair1to2chan,
-		writeDeadline: time.Time{},
-		isServer:      true,
-	}
-	pair2 := &pairBackend{
-		ctx:           pairCtx,
-		cancel:        pairCancel,
-		mtu:           mtu,
-		readChan:      pair1to2chan,
-		readDeadline:  time.Time{},
-		sendChan:      pair2to1chan,
-		writeDeadline: time.Time{},
-		isServer:      false,
-	}
-	go pr1.RunProtocol(pairCtx, 1.0, pair1)
-	go pr2.RunProtocol(pairCtx, 1.0, pair2)
+	go func() {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			pairCtx, pairCancel := context.WithCancel(ctx)
+			pair1to2chan := make(chan []byte)
+			pair2to1chan := make(chan []byte)
+			pair1 := &pairBackend{
+				ctx:      pairCtx,
+				cancel:   pairCancel,
+				mtu:      mtu,
+				readChan: pair2to1chan,
+				sendChan: pair1to2chan,
+				isServer: true,
+			}
+			pair2 := &pairBackend{
+				ctx:      pairCtx,
+				cancel:   pairCancel,
+				mtu:      mtu,
+				readChan: pair1to2chan,
+				sendChan: pair2to1chan,
+				isServer: false,
+			}
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				pr1.RunProtocol(pairCtx, 1.0, pair1)
+			}()
+			go func() {
+				defer wg.Done()
+				pr2.RunProtocol(pairCtx, 1.0, pair2)
+			}()
+			wg.Wait()
+			pairCancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
 	return nil
 }

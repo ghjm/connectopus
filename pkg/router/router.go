@@ -87,6 +87,7 @@ func (r *router) RemoveNode(node proto.IP) {
 
 // recalculate uses Dijkstra's algorithm to produce a routing policy
 func (r *router) recalculate() {
+	newPolicy := make(proto.RoutingPolicy)
 	r.nodes.WorkWithReadOnly(func(nodes map[proto.IP]proto.RoutingConns) {
 		interconnect := make(map[proto.IP]map[proto.IP]float32)
 		subnets := make(map[proto.Subnet]map[proto.IP]struct{})
@@ -138,7 +139,6 @@ func (r *router) recalculate() {
 				}
 			}
 		}
-		newPolicy := make(proto.RoutingPolicy)
 		for dest := range nodes {
 			p := dest
 			for {
@@ -165,25 +165,25 @@ func (r *router) recalculate() {
 				newPolicy[subnet] = bestCandidate
 			}
 		}
-		changed := false
-		r.policy.WorkWith(func(policy *map[proto.Subnet]proto.IP) {
-			if len(*policy) != len(newPolicy) {
-				changed = true
-			} else {
-				for k, v := range *policy {
-					nv, ok := newPolicy[k]
-					if !ok || nv != v {
-						changed = true
-						break
-					}
+	})
+	changed := false
+	r.policy.WorkWith(func(policy *map[proto.Subnet]proto.IP) {
+		if len(*policy) != len(newPolicy) {
+			changed = true
+		} else {
+			for k, v := range *policy {
+				nv, ok := newPolicy[k]
+				if !ok || nv != v {
+					changed = true
+					break
 				}
 			}
-			if changed {
-				*policy = newPolicy
-			}
-		})
-		r.updatesBroker.Publish(newPolicy)
+		}
+		if changed {
+			*policy = newPolicy
+		}
 	})
+	r.updatesBroker.Publish(newPolicy)
 }
 
 var ErrNoRouteToHost = fmt.Errorf("no route to host")

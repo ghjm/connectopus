@@ -102,10 +102,6 @@ func (d *Dialer) Run(ctx context.Context, pr backends.ProtocolRunner) error {
 		if d.TLS != nil {
 			conn = tls.Client(conn, d.TLS)
 		}
-		go func() {
-			<-ctx.Done()
-			_ = conn.Close()
-		}()
 		return &tcpBackend{
 			conn:     conn,
 			isServer: false,
@@ -200,10 +196,6 @@ func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Add
 			return nil, err
 		}
 		log.Debugf("tcp connection from %s", conn.RemoteAddr().String())
-		go func() {
-			<-ctx.Done()
-			_ = conn.Close()
-		}()
 		return &tcpBackend{
 			conn:     conn,
 			isServer: true,

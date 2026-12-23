@@ -8,16 +8,22 @@ import (
 	"github.com/xtaci/kcp-go"
 	"math/rand"
 	"net"
+	"sync"
 	"time"
 )
 
-const oobMTU = 1200
+const (
+	oobMTU          = 1200
+	inboundChanSize = 256
+)
 
 type OOBPacketConn struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	sendFunc     OOBOutboundFunc
 	closeFunc    OOBCloseFunc
+	closeOnce    sync.Once
+	closeErr     error
 	sourceAddr   proto.IP
 	sourcePort   uint16
 	readDeadline syncro.Var[time.Time]
@@ -30,20 +36,27 @@ type OOBCloseFunc func() error
 var ErrPortInUse = fmt.Errorf("port in use")
 var ErrTimeout = fmt.Errorf("timeout")
 var ErrNotImplemented = fmt.Errorf("not implemented")
+var ErrBusy = fmt.Errorf("inbound queue full")
 
 func (n *netopus) NewOOBPacketConn(ctx context.Context, port uint16) (net.PacketConn, error) {
 	var reterr error
 	pcCtx, pcCancel := context.WithCancel(ctx)
-	opc := &OOBPacketConn{
+	var opc *OOBPacketConn
+	opc = &OOBPacketConn{
 		ctx:      pcCtx,
 		cancel:   pcCancel,
 		sendFunc: n.SendOOB,
 		closeFunc: func() error {
-			n.oobPorts.Delete(port)
+			n.oobPorts.WorkWith(func(_m *map[uint16]*OOBPacketConn) {
+				m := *_m
+				if m[port] == opc {
+					delete(m, port)
+				}
+			})
 			return nil
 		},
 		sourceAddr:  n.addr,
-		inboundChan: make(chan *proto.OOBMessage),
+		inboundChan: make(chan *proto.OOBMessage, inboundChanSize),
 	}
 	n.oobPorts.WorkWith(func(_m *map[uint16]*OOBPacketConn) {
 		m := *_m
@@ -66,6 +79,7 @@ func (n *netopus) NewOOBPacketConn(ctx context.Context, port uint16) (net.Packet
 		m[port] = opc
 	})
 	if reterr != nil {
+		pcCancel()
 		return nil, reterr
 	}
 	opc.sourcePort = port
@@ -85,7 +99,7 @@ func NewPacketConn(ctx context.Context, sendFunc OOBOutboundFunc, closeFunc OOBC
 		closeFunc:   closeFunc,
 		sourceAddr:  sourceAddr,
 		sourcePort:  sourcePort,
-		inboundChan: make(chan *proto.OOBMessage),
+		inboundChan: make(chan *proto.OOBMessage, inboundChanSize),
 	}
 	go func() {
 		<-pcCtx.Done()
@@ -100,9 +114,12 @@ func (c *OOBPacketConn) IncomingPacket(msg *proto.OOBMessage) error {
 	}
 	select {
 	case <-c.ctx.Done():
+		return c.ctx.Err()
 	case c.inboundChan <- msg:
+		return nil
+	default:
+		return ErrBusy
 	}
-	return nil
 }
 
 func (c *OOBPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
@@ -153,13 +170,15 @@ func (c *OOBPacketConn) Close() error {
 	if c == nil {
 		return fmt.Errorf("attempt to close nil connection")
 	}
-	if c != nil && c.cancel != nil {
-		c.cancel()
-	}
-	if c != nil && c.closeFunc != nil {
-		return c.closeFunc()
-	}
-	return nil
+	c.closeOnce.Do(func() {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.closeFunc != nil {
+			c.closeErr = c.closeFunc()
+		}
+	})
+	return c.closeErr
 }
 
 func (c *OOBPacketConn) LocalAddr() net.Addr {
@@ -182,32 +201,47 @@ func (c *OOBPacketConn) SetWriteDeadline(_ time.Time) error {
 
 type OOBConn struct {
 	*kcp.UDPSession
-	ctx context.Context
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	closeErr  error
 }
 
-func setupUDPSess(ctx context.Context, us *kcp.UDPSession) {
+func setupUDPSess(ctx context.Context, us *kcp.UDPSession) *OOBConn {
+	sessCtx, sessCancel := context.WithCancel(ctx)
+	oc := &OOBConn{
+		UDPSession: us,
+		ctx:        sessCtx,
+		cancel:     sessCancel,
+	}
 	us.SetMtu(oobMTU)
 	us.SetNoDelay(1, 20, 2, 1)
 	go func() {
-		<-ctx.Done()
-		_ = us.Close()
+		<-sessCtx.Done()
+		_ = oc.Close()
 	}()
+	return oc
+}
+
+func (c *OOBConn) Close() error {
+	c.closeOnce.Do(func() {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		c.closeErr = c.UDPSession.Close()
+	})
+	return c.closeErr
 }
 
 func DialOOB(ctx context.Context, raddr proto.OOBAddr, pc *OOBPacketConn) (net.Conn, error) {
 	if pc == nil {
 		return nil, fmt.Errorf("pc cannot be nil")
 	}
-	oc := &OOBConn{
-		ctx: ctx,
-	}
-	var err error
-	oc.UDPSession, err = kcp.NewConn2(raddr, nil, 0, 0, pc)
+	us, err := kcp.NewConn2(raddr, nil, 0, 0, pc)
 	if err != nil {
 		return nil, err
 	}
-	setupUDPSess(ctx, oc.UDPSession)
-	return oc, nil
+	return setupUDPSess(ctx, us), nil
 }
 
 func (n *netopus) DialOOB(ctx context.Context, raddr proto.OOBAddr) (net.Conn, error) {
@@ -256,6 +290,5 @@ func (l *OOBListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	setupUDPSess(l.ctx, c.(*kcp.UDPSession))
-	return c, nil
+	return setupUDPSess(l.ctx, c.(*kcp.UDPSession)), nil
 }
