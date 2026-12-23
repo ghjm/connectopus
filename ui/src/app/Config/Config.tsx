@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Skeleton, PageSection } from '@patternfly/react-core';
 import { useQuery } from 'urql';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { CodeEditor, Language } from '@patternfly/react-code-editor';
 
 const configQuery = `{
@@ -11,7 +11,6 @@ const configQuery = `{
 }`;
 
 const Config: React.FunctionComponent = () => {
-  const [isPageLoading, setIsPageLoading] = useState(true);
   const [result, reexecuteQuery] = useQuery({
     query: configQuery,
   });
@@ -22,10 +21,7 @@ const Config: React.FunctionComponent = () => {
     }, 1000);
     return () => clearTimeout(timerId);
   }, [result.fetching, reexecuteQuery]);
-  if (!result.fetching && isPageLoading) {
-    setIsPageLoading(false);
-  }
-  if (isPageLoading)
+  if (result.fetching && result.data === undefined)
     return (
       <PageSection isFilled>
         <br />
@@ -40,6 +36,17 @@ const Config: React.FunctionComponent = () => {
     return (
       <PageSection isFilled>
         <p>{JSON.stringify(result.error)}</p>
+      </PageSection>
+    );
+  if (result.data === undefined)
+    return (
+      <PageSection isFilled>
+        <br />
+        <Skeleton />
+        <br />
+        <Skeleton />
+        <br />
+        <Skeleton />
       </PageSection>
     );
   return (

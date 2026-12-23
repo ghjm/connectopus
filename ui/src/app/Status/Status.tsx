@@ -14,7 +14,7 @@ import {
 } from '@patternfly/react-core';
 import { Table /* data-codemods */, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { useQuery } from 'urql';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 const statusQuery = `{
   status {
@@ -37,7 +37,6 @@ const statusQuery = `{
 }`;
 
 const Status: React.FunctionComponent = () => {
-  const [isPageLoading, setIsPageLoading] = useState(true);
   const [result, reexecuteQuery] = useQuery({
     query: statusQuery,
   });
@@ -48,10 +47,7 @@ const Status: React.FunctionComponent = () => {
     }, 1000);
     return () => clearTimeout(timerId);
   }, [result.fetching, reexecuteQuery]);
-  if (!result.fetching && isPageLoading) {
-    setIsPageLoading(false);
-  }
-  if (isPageLoading)
+  if (result.fetching && result.data === undefined)
     return (
       <PageSection>
         <br />
@@ -68,6 +64,7 @@ const Status: React.FunctionComponent = () => {
         <p>{JSON.stringify(result.error)}</p>
       </PageSection>
     );
+  if (result.data === undefined) return <PageSection></PageSection>;
   return (
     <PageSection>
       <Stack hasGutter>
@@ -125,7 +122,7 @@ const Status: React.FunctionComponent = () => {
                 </Thead>
                 <Tbody>
                   {result.data['status']['nodes'].map((sess) => (
-                    <Tr key={sess['node']}>
+                    <Tr key={sess['addr']}>
                       <Td>{sess['name']}</Td>
                       <Td>{sess['addr']}</Td>
                       <Td>

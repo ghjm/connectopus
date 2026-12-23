@@ -2,7 +2,7 @@ import * as React from 'react';
 import {
   Page,
   Alert,
-  TextArea,
+  TextInput,
   Content,
   Flex,
   FlexItem,
@@ -22,7 +22,11 @@ const Unauthorized: React.FunctionComponent = () => {
   const [value, setValue] = useState('');
   const onSubmit = () => {
     const cookies = new Cookies();
-    cookies.set('AuthToken', value, { path: '/' });
+    cookies.set('AuthToken', value, {
+      path: '/',
+      sameSite: 'strict',
+      secure: window.location.protocol === 'https:',
+    });
     window.location.reload();
   };
   return (
@@ -56,8 +60,8 @@ const Unauthorized: React.FunctionComponent = () => {
                     isInline
                     isPlain
                     style={{
-                      ['--pf-c-alert__FontSize' as string]: '2rem',
-                      ['--pf-c-alert__icon--FontSize' as string]: '2rem',
+                      ['--pf-v6-c-alert--FontSize' as string]: '2rem',
+                      ['--pf-v6-c-alert__icon--FontSize' as string]: '2rem',
                     }}
                     title="Unauthorized"
                   />
@@ -75,9 +79,9 @@ const Unauthorized: React.FunctionComponent = () => {
                   </Content>
                 </FlexItem>
                 <FlexItem style={{ ['paddingTop' as string]: '0.5rem' }}>
-                  <TextArea
+                  <TextInput
                     value={value}
-                    type="text"
+                    type="password"
                     onChange={(_event, val) => setValue(val)}
                     aria-label="token input field"
                   />

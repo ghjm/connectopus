@@ -41,8 +41,8 @@ const Layout: React.FunctionComponent<{ title: string; children: React.ReactNode
               isInline
               isPlain
               style={{
-                ['--pf-c-alert__FontSize' as string]: '2rem',
-                ['--pf-c-alert__icon--FontSize' as string]: '2rem',
+                ['--pf-v6-c-alert--FontSize' as string]: '2rem',
+                ['--pf-v6-c-alert__icon--FontSize' as string]: '2rem',
               }}
               title={props.title}
             />

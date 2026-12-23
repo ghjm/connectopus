@@ -47,6 +47,11 @@ interface IAppContent extends IAppLayout, IAppContext {
 
 const AppContext = createContext<IAppContext | null>(null);
 
+const LogoImg: React.FunctionComponent = () => {
+  const navigate = useNavigate();
+  return <img src={logo} onClick={() => void navigate('/')} alt="Connectopus Logo" />;
+};
+
 const statusQuery = `{
   status {
     name
@@ -90,14 +95,6 @@ const AppLayoutContent: React.FunctionComponent<IAppContent> = ({
     }, 1000);
     return () => clearTimeout(timerId);
   }, [result, reexecuteQuery, myNode, setMyNode]);
-
-  function LogoImg() {
-    const navigate = useNavigate();
-    function handleClick() {
-      void navigate('/');
-    }
-    return <img src={logo} onClick={handleClick} alt="Connectopus Logo" />;
-  }
 
   const onToggle = () => {
     setIsContextSelectorOpen(!isContextSelectorOpen);
@@ -311,11 +308,11 @@ const AppLayoutContent: React.FunctionComponent<IAppContent> = ({
   );
 };
 
-const urlFromActiveNode = (myNode, activeNode: string): string => {
+const urlFromActiveNode = (myNode: string, activeNode: string): string => {
   if (activeNode === '' || activeNode === myNode) {
     return '/query';
   } else {
-    return `/proxy/${activeNode}/query`;
+    return `/proxy/${encodeURIComponent(activeNode)}/query`;
   }
 };
 
@@ -330,18 +327,11 @@ const getInitialMyNode = (): string => {
 const AppLayout: React.FunctionComponent<IAppLayout> = ({ children }) => {
   const [activeNode, setActiveNode] = React.useState(getInitialActiveNode());
   const [myNode, setMyNode] = React.useState(getInitialMyNode());
-  const [client, setClient] = React.useState<Client>(
-    createClient({ url: urlFromActiveNode(myNode, activeNode), exchanges: [cacheExchange, fetchExchange] }),
+  const client = React.useMemo(
+    () => createClient({ url: urlFromActiveNode(myNode, activeNode), exchanges: [cacheExchange, fetchExchange] }),
+    [myNode, activeNode],
   );
-  React.useEffect(() => {
-    setClient(createClient({ url: urlFromActiveNode(myNode, activeNode), exchanges: [cacheExchange, fetchExchange] }));
-  }, [myNode, activeNode]);
-  const [topClient, setTopClient] = React.useState<Client>(
-    createClient({ url: urlFromActiveNode(myNode, activeNode), exchanges: [cacheExchange, fetchExchange] }),
-  );
-  React.useEffect(() => {
-    setTopClient(createClient({ url: '/query', exchanges: [cacheExchange, fetchExchange] }));
-  }, []);
+  const topClient = React.useMemo(() => createClient({ url: '/query', exchanges: [cacheExchange, fetchExchange] }), []);
 
   return (
     <AppContext.Provider value={{ myNodeState: [myNode, setMyNode], activeNodeState: [activeNode, setActiveNode] }}>

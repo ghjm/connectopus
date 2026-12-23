@@ -7,7 +7,7 @@ $(UI_DEP): $(NPM_DEP) *.js $(UI_SRC)
 	@npm run build
 
 $(NPM_DEP): package.json package-lock.json
-	@npm ci --legacy-peer-deps
+	@npm ci
 	@touch $(NPM_DEP)
 
 .PHONY: ui
