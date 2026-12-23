@@ -72,6 +72,9 @@ func RunListener(ctx context.Context, pr ProtocolRunner, cost float32, acceptor 
 	for {
 		conn, err := acceptor()
 		if ctx.Err() != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
 			return
 		}
 		if err != nil {

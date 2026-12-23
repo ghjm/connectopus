@@ -1,6 +1,7 @@
 package netopus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -127,6 +128,18 @@ func (c *delayedWriteConn) WriteMessage(data []byte) error {
 		case <-c.done:
 			return context.Canceled
 		}
+	}
+	return c.BackendConnection.WriteMessage(data)
+}
+
+type rejectWriteConn struct {
+	backends.BackendConnection
+	reject []byte
+}
+
+func (c *rejectWriteConn) WriteMessage(data []byte) error {
+	if bytes.Equal(data, c.reject) {
+		return backends.ErrExceedsMTU
 	}
 	return c.BackendConnection.WriteMessage(data)
 }
@@ -317,6 +330,138 @@ func TestOOBHandshakeRequiredBeforeConnected(t *testing.T) {
 		_, ok2 := sessionConnected(n2, proto.ParseIP("FD00::1"))
 		return ok1 && ok2
 	})
+}
+
+func TestMTUErrorDoesNotCancelSession(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	n1i, err := New(ctx, proto.ParseIP("FD00::1"), "n1", WithMTU(1400))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2i, err := New(ctx, proto.ParseIP("FD00::2"), "n2", WithMTU(1400))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1 := n1i.(*netopus)
+	n2 := n2i.(*netopus)
+	c1, c2 := newTestBackendPair()
+	reject := []byte("too-large")
+	wrapped := &rejectWriteConn{BackendConnection: c1, reject: reject}
+	go n1.RunProtocol(ctx, 1.0, wrapped)
+	go n2.RunProtocol(ctx, 1.0, c2)
+	var sess *protoSession
+	waitForCondition(t, 4*time.Second, "session to connect", func() bool {
+		var ok bool
+		sess, ok = sessionConnected(n1, proto.ParseIP("FD00::2"))
+		return ok
+	})
+	if err = sess.sendSync(ctx, reject); !errors.Is(err, backends.ErrExceedsMTU) {
+		t.Fatalf("expected MTU error, got %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	connectedSess, connected := sessionConnected(n1, proto.ParseIP("FD00::2"))
+	if !connected || connectedSess != sess {
+		t.Fatal("session was canceled after MTU error")
+	}
+	if err = sess.sendSync(ctx, []byte("still-alive")); err != nil {
+		t.Fatalf("write after MTU error failed: %v", err)
+	}
+}
+
+func TestSupersededActivationRejected(t *testing.T) {
+	n := &netopus{
+		peers:       syncro.NewVar(make(map[proto.IP]*peerInfo)),
+		sessionInfo: syncro.NewVar(make(sessInfo)),
+	}
+	remote := proto.ParseIP("FD00::2")
+	lowPriority := sessionPriority{epochLow: 1, nonceLow: "a"}
+	highPriority := sessionPriority{epochLow: 2, nonceLow: "b"}
+	newFake := func(priority sessionPriority) *protoSession {
+		p := &protoSession{n: n, priority: priority, identified: true}
+		p.remoteAddr.Set(remote)
+		return p
+	}
+	pLow := newFake(lowPriority)
+	pHigh := newFake(highPriority)
+	n.registerSession(pLow)
+	n.registerSession(pHigh)
+	if old, changed := n.activateSession(pLow); changed || old != nil {
+		t.Fatal("lower-priority activation should have been rejected")
+	}
+	if active, _ := activeSessionOf(n, remote); active != pHigh {
+		t.Fatal("higher-priority session is not active")
+	}
+	if promoted := n.unregisterSession(pHigh); promoted != pLow {
+		t.Fatal("lower-priority session was not promoted after active removal")
+	}
+}
+
+func TestStartupDeadlines(t *testing.T) {
+	n := &netopus{addr: proto.ParseIP("FD00::1")}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	p1 := &protoSession{
+		n: n, ctx: ctx1, cancel: cancel1, identified: false,
+		startTime: time.Now().Add(-initDeadline - time.Second),
+	}
+	p1.onTick()
+	select {
+	case <-ctx1.Done():
+	default:
+		t.Fatal("init deadline did not cancel session")
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	p2 := &protoSession{
+		n: n, ctx: ctx2, cancel: cancel2, identified: true, active: true,
+		startTime:    time.Now().Add(-initDeadline - time.Second),
+		activeStart:  time.Now().Add(-oobStartupDeadline - time.Second),
+		lastActivity: time.Now(),
+	}
+	p2.remoteAddr.Set(proto.ParseIP("FD00::2"))
+	p2.connectionState.Set(connectionStateInit)
+	p2.onTick()
+	select {
+	case <-ctx2.Done():
+	default:
+		t.Fatal("OOB startup deadline did not cancel session")
+	}
+}
+
+func TestOOBPacketConnPublicationGeneration(t *testing.T) {
+	ctx := context.Background()
+	p := &protoSession{
+		activeGen: 2,
+		activeCtx: ctx,
+	}
+	pcOld := &OOBPacketConn{}
+	reply := make(chan bool, 1)
+	p.handleEvent(sessionEvent{kind: evtSetOOBPacketConn, gen: 1, pc: pcOld, reply: reply})
+	if <-reply {
+		t.Fatal("old generation packet conn was published")
+	}
+	if p.oobRoutePacketConn.Get() != nil {
+		t.Fatal("old generation changed packet conn")
+	}
+	pcNew := &OOBPacketConn{}
+	reply = make(chan bool, 1)
+	p.handleEvent(sessionEvent{kind: evtSetOOBPacketConn, gen: 2, pc: pcNew, reply: reply})
+	if !<-reply || p.oobRoutePacketConn.Get() != pcNew {
+		t.Fatal("current generation packet conn was not published")
+	}
+	reply = make(chan bool, 1)
+	p.handleEvent(sessionEvent{kind: evtClearOOBPacketConn, gen: 1, pc: pcNew, reply: reply})
+	<-reply
+	if p.oobRoutePacketConn.Get() != pcNew {
+		t.Fatal("old generation cleared current packet conn")
+	}
+	reply = make(chan bool, 1)
+	p.handleEvent(sessionEvent{kind: evtClearOOBPacketConn, gen: 2, pc: pcNew, reply: reply})
+	<-reply
+	if p.oobRoutePacketConn.Get() != nil {
+		t.Fatal("current generation packet conn was not cleared")
+	}
 }
 
 func TestOOBPacketConnClosePortIdentityAndIncomingNonblocking(t *testing.T) {
