@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/99designs/gqlgen v0.17.98
-	github.com/ghjm/golib v0.0.0-20240321030641-5e17d3b69151
+	github.com/ghjm/golib v0.0.0-20261223085018-78b05dd40a15
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/google/uuid v1.6.0
@@ -40,6 +40,7 @@ require (
 	github.com/kbolino/pageant v0.0.0-20180919004629-179b60797d9f // indirect
 	github.com/klauspost/cpuid/v2 v2.0.14 // indirect
 	github.com/klauspost/reedsolomon v1.10.0 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/transport/v5 v5.0.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect

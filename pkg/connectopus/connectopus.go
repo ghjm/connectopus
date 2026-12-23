@@ -86,7 +86,74 @@ func ParseAndCheckConfig(cfgData, signature []byte, authKeys []proto.Marshalable
 	return nil, fmt.Errorf("configuration signature check failed")
 }
 
-type Node reconciler.RunningItem
+type Node struct {
+	*reconciler.RunningItem
+}
+
+type nodeConfig struct {
+	*config.Config
+	identity string
+	datadir  string
+}
+
+func getNodeConfig(item reconciler.ConfigItem) (nodeConfig, bool) {
+	comp, ok := item.(reconciler.Component[nodeConfig, *nodeInstance])
+	if !ok {
+		return nodeConfig{}, false
+	}
+	return comp.Config, true
+}
+
+func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance] {
+	return reconciler.Component[nodeConfig, *nodeInstance]{
+		Config:   nc,
+		TypeName: "node",
+		Equal: func(old, cur nodeConfig) bool {
+			if old.identity != cur.identity {
+				return false
+			}
+			oldG := old.Global
+			curG := cur.Global
+			oldG.LastUpdated = time.Time{}
+			curG.LastUpdated = time.Time{}
+			if !reflect.DeepEqual(oldG, curG) {
+				return false
+			}
+			oldNode, oldOK := old.Nodes[old.identity]
+			curNode, curOK := cur.Nodes[cur.identity]
+			if !oldOK || !curOK {
+				return false
+			}
+			return oldNode.Address.String() == curNode.Address.String()
+		},
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (*nodeInstance, error) {
+			return startNode(nc, ctx, ri, done)
+		},
+		ChildrenFn: func(nc nodeConfig) map[string]reconciler.ConfigItem {
+			node, ok := nc.Nodes[nc.identity]
+			if !ok {
+				return nil
+			}
+			children := map[string]reconciler.ConfigItem{
+				"cpctl": cpctlComponent(node.Cpctl),
+				"dns":   dnsComponent(node.Dns),
+			}
+			for k, v := range node.Backends {
+				children[k] = backendComponent(v)
+			}
+			for k, v := range node.Namespaces {
+				children[k] = namespaceComponent(v)
+			}
+			for k, v := range node.Services {
+				children[k] = serviceComponent(v)
+			}
+			for k, v := range node.TunDevs {
+				children[k] = tunDevComponent(v)
+			}
+			return children
+		},
+	}
+}
 
 func LoadConfig(datadir string) (*config.Config, error) {
 	data, err := os.ReadFile(path.Join(datadir, "config.yml"))
@@ -122,18 +189,16 @@ func RunNode(ctx context.Context, datadir string, identity string) (*Node, error
 		return nil, fmt.Errorf("error loading config: %w", err)
 	}
 	ri := reconciler.NewRootRunningItem(ctx, identity)
-	nodeCfg := NodeCfg{
+	ri.Reconcile(nodeComponent(nodeConfig{
 		Config:   cfg,
 		identity: identity,
 		datadir:  datadir,
-	}
-	ri.Reconcile(nodeCfg)
-	return (*Node)(ri), ri.Status()
+	}))
+	return &Node{RunningItem: ri}, ri.Status()
 }
 
 func (n *Node) ParseAndCheckConfig(cfgData []byte, signature []byte) (*config.Config, error) {
-	ri := (*reconciler.RunningItem)(n)
-	nodeCfg, ok := ri.Config().(NodeCfg)
+	nodeCfg, ok := getNodeConfig(n.Config())
 	if !ok {
 		return nil, fmt.Errorf("running instance config is wrong type")
 	}
@@ -141,14 +206,13 @@ func (n *Node) ParseAndCheckConfig(cfgData []byte, signature []byte) (*config.Co
 }
 
 func (n *Node) ReconcileNode(_ []byte, _ []byte, cfg *config.Config) error {
-	ri := (*reconciler.RunningItem)(n)
-	nodeCfg, ok := ri.Config().(NodeCfg)
+	nodeCfg, ok := getNodeConfig(n.Config())
 	if !ok {
 		return fmt.Errorf("running instance config is wrong type")
 	}
 	nodeCfg.Config = cfg
-	ri.Reconcile(nodeCfg)
-	return ri.Status()
+	n.Reconcile(nodeComponent(nodeCfg))
+	return n.Status()
 }
 
 type nodeInstance struct {
@@ -183,7 +247,7 @@ func (ni *nodeInstance) NewConfig(config []byte, signature []byte) error {
 			log.Errorf("timeout: configuration did not converge")
 			// no return - we'll try to reconcile anyway since we have a valid command from the user
 		}
-		err = (*Node)(ni.ri).ReconcileNode(config, signature, cfg)
+		err = (&Node{RunningItem: ni.ri}).ReconcileNode(config, signature, cfg)
 		if err != nil {
 			log.Errorf("error applying new configuration: %s", err)
 		}
@@ -191,39 +255,15 @@ func (ni *nodeInstance) NewConfig(config []byte, signature []byte) error {
 	return nil
 }
 
-type NodeCfg struct {
-	*config.Config
-	identity string
-	datadir  string
-}
-
-func (nc NodeCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(NodeCfg)
+func parentNodeInstance(ri *reconciler.RunningItem) (*nodeInstance, error) {
+	inst, ok := reconciler.InstanceOf[*nodeInstance](ri.Parent())
 	if !ok {
-		return false
+		return nil, fmt.Errorf("parent node instance is unavailable")
 	}
-	if ci.identity != nc.identity {
-		return false
-	}
-	ciG := ci.Global
-	ncG := nc.Global
-	ciG.LastUpdated = time.Time{}
-	ncG.LastUpdated = time.Time{}
-	if !reflect.DeepEqual(ciG, ncG) {
-		return false
-	}
-	cn, cnOK := ci.Nodes[ci.identity]
-	nn, nnOK := nc.Nodes[nc.identity]
-	if !cnOK || !nnOK {
-		return false
-	}
-	if cn.Address.String() != nn.Address.String() {
-		return false
-	}
-	return true
+	return inst, nil
 }
 
-func (nc NodeCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+func startNode(nc nodeConfig, ctx context.Context, ri *reconciler.RunningItem, done func()) (*nodeInstance, error) {
 	node, ok := nc.Nodes[nc.identity]
 	if !ok {
 		return nil, fmt.Errorf("invalid identity for config")
@@ -265,51 +305,23 @@ func (nc NodeCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done fu
 	return inst, nil
 }
 
-func (nc NodeCfg) Children() map[string]reconciler.ConfigItem {
-	node, ok := nc.Nodes[nc.identity]
-	if !ok {
-		return nil
+func cpctlComponent(c config.Cpctl) reconciler.Component[config.Cpctl, any] {
+	return reconciler.Component[config.Cpctl, any]{
+		Config:   c,
+		TypeName: "cpctl",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startCpctl(c, ctx, ri, done)
+		},
 	}
-	children := make(map[string]reconciler.ConfigItem)
-	children["cpctl"] = CpctlCfg(node.Cpctl)
-	children["dns"] = DnsCfg(node.Dns)
-	for k, v := range node.Backends {
-		children[k] = BackendCfg(v)
-	}
-	for k, v := range node.Namespaces {
-		children[k] = NamespaceCfg(v)
-	}
-	for k, v := range node.Services {
-		children[k] = ServiceCfg(v)
-	}
-	for k, v := range node.TunDevs {
-		children[k] = TunDevCfg(v)
-	}
-	for k, v := range node.Namespaces {
-		children[k] = NamespaceCfg(v)
-	}
-	return children
 }
 
-func (nc NodeCfg) Type() string {
-	return "node"
-}
-
-type CpctlCfg config.Cpctl
-
-func (c CpctlCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(CpctlCfg)
-	if !ok {
-		return false
+func startCpctl(c config.Cpctl, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
 	}
-	return reflect.DeepEqual(ci, c)
-}
-
-func (c CpctlCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*nodeInstance)
 	var sm jwt.SigningMethod
 	{
-		var err error
 		sm, err = ssh_jwt.SetupSigningMethod("connectopus", nil)
 		if err != nil {
 			return nil, fmt.Errorf("error initializing JWT signing method: %w", err)
@@ -318,8 +330,7 @@ func (c CpctlCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done fu
 	csrv := cpctl.Server{
 		Resolver: cpctl.Resolver{
 			GetConfig: func() *config.Config {
-				cfg := parentInst.ri.Config()
-				ncfg, ncOK := cfg.(NodeCfg)
+				ncfg, ncOK := getNodeConfig(parentInst.ri.Config())
 				if !ncOK {
 					return nil
 				}
@@ -392,27 +403,26 @@ func (c CpctlCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done fu
 	return nil, nil
 }
 
-func (c CpctlCfg) Children() map[string]reconciler.ConfigItem {
-	return nil
-}
-
-func (c CpctlCfg) Type() string {
-	return "cpctl"
-}
-
-type DnsCfg config.Dns
-
-func (d DnsCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(DnsCfg)
-	if !ok {
-		return false
+func dnsComponent(d config.Dns) reconciler.Component[config.Dns, any] {
+	return reconciler.Component[config.Dns, any]{
+		Config:   d,
+		TypeName: "dns",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startDns(d, ctx, ri, done)
+		},
 	}
-	return reflect.DeepEqual(ci, d)
 }
 
-func (d DnsCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*nodeInstance)
+func startDns(d config.Dns, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
+	}
 	if d.Disable {
+		go func() {
+			<-ctx.Done()
+			done()
+		}()
 		return nil, nil
 	}
 
@@ -453,33 +463,27 @@ func (d DnsCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func
 	return nil, nil
 }
 
-func (d DnsCfg) Children() map[string]reconciler.ConfigItem {
-	return nil
-}
-
-func (d DnsCfg) Type() string {
-	return "dns"
-}
-
-type BackendCfg config.Params
-
-func (b BackendCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(BackendCfg)
-	if !ok {
-		return false
+func backendComponent(b config.Params) reconciler.Component[config.Params, any] {
+	return reconciler.Component[config.Params, any]{
+		Config:   b,
+		TypeName: "backend",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startBackend(b, ctx, ri, done)
+		},
 	}
-	return reflect.DeepEqual(ci, b)
 }
 
-func (b BackendCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*nodeInstance)
-	p := config.Params(b)
-	backendType := p.GetString("type", "")
-	backendCost, err := p.GetFloat32("cost", 0)
+func startBackend(b config.Params, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
+	}
+	backendType := b.GetString("type", "")
+	backendCost, err := b.GetFloat32("cost", 0)
 	if err != nil {
 		return nil, fmt.Errorf("backend configuration error: %w", err)
 	}
-	err = backend_registry.RunBackend(ctx, parentInst.n, backendType, defaultCost(backendCost), p)
+	err = backend_registry.RunBackend(ctx, parentInst.n, backendType, defaultCost(backendCost), b)
 	if err != nil {
 		return nil, fmt.Errorf("error initializing backend: %w", err)
 	}
@@ -490,27 +494,22 @@ func (b BackendCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done 
 	return nil, nil
 }
 
-func (b BackendCfg) Children() map[string]reconciler.ConfigItem {
-	return nil
-}
-
-func (b BackendCfg) Type() string {
-	return "backend"
-}
-
-type ServiceCfg config.Service
-
-func (s ServiceCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(ServiceCfg)
-	if !ok {
-		return false
+func serviceComponent(s config.Service) reconciler.Component[config.Service, any] {
+	return reconciler.Component[config.Service, any]{
+		Config:   s,
+		TypeName: "service",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startService(s, ctx, ri, done)
+		},
 	}
-	return reflect.DeepEqual(ci, s)
 }
 
-func (s ServiceCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*nodeInstance)
-	_, err := services.RunService(ctx, parentInst.n, config.Service(s))
+func startService(s config.Service, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
+	}
+	_, err = services.RunService(ctx, parentInst.n, s)
 	if err != nil {
 		return nil, fmt.Errorf("error initializing service: %w", err)
 	}
@@ -521,26 +520,21 @@ func (s ServiceCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done 
 	return nil, nil
 }
 
-func (s ServiceCfg) Children() map[string]reconciler.ConfigItem {
-	return nil
-}
-
-func (s ServiceCfg) Type() string {
-	return "service"
-}
-
-type TunDevCfg config.TunDev
-
-func (t TunDevCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(TunDevCfg)
-	if !ok {
-		return false
+func tunDevComponent(t config.TunDev) reconciler.Component[config.TunDev, any] {
+	return reconciler.Component[config.TunDev, any]{
+		Config:   t,
+		TypeName: "tundev",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startTunDev(t, ctx, ri, done)
+		},
 	}
-	return reflect.DeepEqual(ci, t)
 }
 
-func (t TunDevCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*nodeInstance)
+func startTunDev(t config.TunDev, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
+	}
 	tunLink, err := tun.New(ctx, t.DeviceName, net.IP(t.Address), parentInst.cfg.Global.Subnet.AsIPNet(), parentInst.n.MTU())
 	if err != nil {
 		return nil, fmt.Errorf("error initializing tunnel: %w", err)
@@ -564,31 +558,38 @@ func (t TunDevCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done f
 	return nil, nil
 }
 
-func (t TunDevCfg) Children() map[string]reconciler.ConfigItem {
-	return nil
-}
-
-func (t TunDevCfg) Type() string {
-	return "tundev"
-}
-
-type NamespaceCfg config.Namespace
-
 type namespaceInstance struct {
 	ni *nodeInstance
 	ns *netns.Link
 }
 
-func (nc NamespaceCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(NamespaceCfg)
-	if !ok {
-		return false
+func namespaceComponent(nc config.Namespace) reconciler.Component[config.Namespace, *namespaceInstance] {
+	return reconciler.Component[config.Namespace, *namespaceInstance]{
+		Config:   nc,
+		TypeName: "namespace",
+		Equal: func(old, cur config.Namespace) bool {
+			return old.Address == cur.Address && old.Cost == cur.Cost
+		},
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (*namespaceInstance, error) {
+			return startNamespace(nc, ctx, ri, done)
+		},
+		ChildrenFn: func(nc config.Namespace) map[string]reconciler.ConfigItem {
+			children := make(map[string]reconciler.ConfigItem)
+			for name, svc := range nc.Services {
+				children[name] = namespaceServiceComponent(namespaceServiceConfig{
+					command: svc.Command,
+				})
+			}
+			return children
+		},
 	}
-	return ci.Address == nc.Address && ci.Cost == nc.Cost
 }
 
-func (nc NamespaceCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*nodeInstance)
+func startNamespace(nc config.Namespace, ctx context.Context, ri *reconciler.RunningItem, done func()) (*namespaceInstance, error) {
+	parentInst, err := parentNodeInstance(ri)
+	if err != nil {
+		return nil, err
+	}
 	ns, err := netns.New(ctx, net.IP(nc.Address), parentInst.cfg.Global.Domain, parentInst.n.Addr().String(), netns.WithMTU(parentInst.n.MTU()))
 	if err != nil {
 		return nil, fmt.Errorf("error initializing namespace: %w", err)
@@ -618,34 +619,25 @@ func (nc NamespaceCfg) Start(ctx context.Context, ri *reconciler.RunningItem, do
 	}, nil
 }
 
-func (nc NamespaceCfg) Children() map[string]reconciler.ConfigItem {
-	children := make(map[string]reconciler.ConfigItem)
-	for name, svc := range nc.Services {
-		children[name] = NamespaceServiceCfg{
-			command: svc.Command,
-		}
-	}
-	return children
-}
-
-func (nc NamespaceCfg) Type() string {
-	return "namespace"
-}
-
-type NamespaceServiceCfg struct {
+type namespaceServiceConfig struct {
 	command string
 }
 
-func (nsc NamespaceServiceCfg) ParentEqual(item reconciler.ConfigItem) bool {
-	ci, ok := item.(NamespaceServiceCfg)
-	if !ok {
-		return false
+func namespaceServiceComponent(nsc namespaceServiceConfig) reconciler.Component[namespaceServiceConfig, any] {
+	return reconciler.Component[namespaceServiceConfig, any]{
+		Config:   nsc,
+		TypeName: "namespace_service",
+		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+			return startNamespaceService(nsc, ctx, ri, done)
+		},
 	}
-	return reflect.DeepEqual(ci, nsc)
 }
 
-func (nsc NamespaceServiceCfg) Start(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst := ri.Parent().Instance().(*namespaceInstance)
+func startNamespaceService(nsc namespaceServiceConfig, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+	parentInst, ok := reconciler.InstanceOf[*namespaceInstance](ri.Parent())
+	if !ok {
+		return nil, fmt.Errorf("parent namespace instance is unavailable")
+	}
 	var stderrPipe io.ReadCloser
 	cmd, err := parentInst.ns.RunInNamespace(ctx, nsc.command, func(c *exec.Cmd) error {
 		var err error
@@ -677,14 +669,6 @@ func (nsc NamespaceServiceCfg) Start(ctx context.Context, ri *reconciler.Running
 		done()
 	}()
 	return nil, nil
-}
-
-func (nsc NamespaceServiceCfg) Children() map[string]reconciler.ConfigItem {
-	return nil
-}
-
-func (nsc NamespaceServiceCfg) Type() string {
-	return "namespace_service"
 }
 
 func defaultCost(cost float32) float32 {
