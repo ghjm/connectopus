@@ -305,7 +305,7 @@ func TestOOB(t *testing.T) {
 func TestPacketDeadlines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		session := &protoSession{ctx: ctx, writeChan: make(chan writeRequest)}
+		session := &protoSession{ctx: ctx, controlWrites: make(chan writeRequest)}
 		pc := newPacketConn(ctx, session.sendRoutingOOB, proto.ParseIP("fd00::1"), 1)
 		read, write := make(chan error, 1), make(chan error, 1)
 		start := func() {

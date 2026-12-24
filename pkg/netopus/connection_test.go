@@ -12,6 +12,7 @@ import (
 	"go.uber.org/goleak"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -204,8 +205,8 @@ func TestRoutingOOBStaysOnOwningSession(t *testing.T) {
 	defer cancel()
 	n := &Node{}
 	peer := proto.ParseIP("fd00::2")
-	owner := &protoSession{n: n, ctx: ctx, writeChan: make(chan writeRequest)}
-	replacement := &protoSession{n: n, ctx: ctx, writeChan: make(chan writeRequest)}
+	owner := &protoSession{n: n, ctx: ctx, controlWrites: make(chan writeRequest)}
+	replacement := &protoSession{n: n, ctx: ctx, controlWrites: make(chan writeRequest)}
 	n.sessionInfo.Set(sessInfo{peer: replacement})
 
 	done := make(chan error, 1)
@@ -213,9 +214,9 @@ func TestRoutingOOBStaysOnOwningSession(t *testing.T) {
 		done <- owner.sendRoutingOOB(ctx, &proto.OOBMessage{DestAddr: peer})
 	}()
 	select {
-	case req := <-owner.writeChan:
+	case req := <-owner.controlWrites:
 		req.result <- nil
-	case <-replacement.writeChan:
+	case <-replacement.controlWrites:
 		t.Fatal("routing OOB packet went to the replacement session")
 	case err := <-done:
 		t.Fatalf("send returned before writing: %v", err)
@@ -375,7 +376,7 @@ func TestMTUErrorDoesNotCancelSession(t *testing.T) {
 		sess, ok = sessionConnected(n1, proto.ParseIP("FD00::2"))
 		return ok
 	})
-	if err = sess.sendSync(ctx, reject); !errors.Is(err, backends.ErrExceedsMTU) {
+	if err = sess.sendControlSync(ctx, reject); !errors.Is(err, backends.ErrExceedsMTU) {
 		t.Fatalf("expected MTU error, got %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -383,7 +384,7 @@ func TestMTUErrorDoesNotCancelSession(t *testing.T) {
 	if !connected || connectedSess != sess {
 		t.Fatal("session was canceled after MTU error")
 	}
-	if err = sess.sendSync(ctx, []byte("still-alive")); err != nil {
+	if err = sess.sendControlSync(ctx, []byte("still-alive")); err != nil {
 		t.Fatalf("write after MTU error failed: %v", err)
 	}
 }
@@ -524,4 +525,146 @@ func TestOOBPacketConnClosePortIdentityAndIncomingNonblocking(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("deliverOOBMessage blocked")
 	}
+}
+
+func TestControlPriority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		conn, peer := newTestBackendPair()
+		defer func() { cancel(); _ = conn.Close() }()
+		p := &protoSession{ctx: ctx, cancel: cancel, conn: conn, dataWrites: make(chan writeRequest, 2), controlWrites: make(chan writeRequest, controlQueueSize)}
+		for i := range 2 {
+			if err := p.sendData([]byte{0x60, byte(i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := p.sendData([]byte{0x60}); !errors.Is(err, errWriteQueueFull) {
+			t.Fatalf("expected full data queue, got %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- p.sendRoutingOOB(ctx, &proto.OOBMessage{SourceAddr: proto.ParseIP("fd00::1"), DestAddr: proto.ParseIP("fd00::2")})
+		}()
+		synctest.Wait()
+		for range maxControlBurst {
+			p.sendKeepalive()
+		}
+		go p.writeLoop()
+		read := func(want proto.MessageType) []byte {
+			t.Helper()
+			data, err := peer.ReadMessage()
+			if err != nil || proto.Message(data).Type() != want {
+				t.Fatalf("expected %v, got %x, %v", want, data, err)
+			}
+			return data
+		}
+		read(proto.MessageTypeRouteOOB)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		for range maxControlBurst - 1 {
+			read(proto.MessageTypeKeepalive)
+		}
+		if read(proto.MessageTypeData)[1] != 0 {
+			t.Fatal("data reordered")
+		}
+		read(proto.MessageTypeKeepalive)
+		if read(proto.MessageTypeData)[1] != 1 {
+			t.Fatal("data reordered")
+		}
+	})
+}
+
+func TestSlowExternalRouteDoesNotBlockControl(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		active, stop := context.WithCancel(ctx)
+		defer stop()
+		n := &Node{addr: proto.ParseIP("fd00::1")}
+		dest := proto.ParseIP("fd00::2")
+		block := make(chan struct{})
+		delivered := 0
+		n.externalRoutes.Set("slow", externalRouteInfo{dest: proto.NewHostOnlySubnet(dest), outgoingPacketFunc: func([]byte) error {
+			delivered++
+			<-block
+			return nil
+		}})
+		p := &protoSession{n: n, active: true, activeCtx: active, ctx: ctx, packets: make(chan inboundPacket, 1), controlWrites: make(chan writeRequest, 1)}
+		p.connectionState.Set(connectionStateConnected)
+		pc := newPacketConn(ctx, nil, n.addr, 0)
+		p.oobRoutePacketConn.Set(pc)
+		go p.packetLoop()
+		packet := make(proto.Message, 40)
+		packet[0], packet[7] = 0x60, 64
+		copy(packet[24:], dest)
+		p.handleMessage(packet)
+		synctest.Wait()
+		if delivered != 1 {
+			t.Fatal("external route never ran")
+		}
+		p.handleMessage(packet)
+		p.handleMessage(packet)
+		routing, err := (&proto.RouteOOBMessage{SourceAddr: dest, DestAddr: n.addr, Data: []byte("update")}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.handleMessage(routing)
+		if got := <-pc.inboundChan; string(got.Data) != "update" {
+			t.Fatal("routing message lost")
+		}
+		stop()
+		close(block)
+		synctest.Wait()
+		if delivered != 1 {
+			t.Fatal("delivered stale packet after deactivation")
+		}
+	})
+}
+
+func TestRoutingUpdateDuringPacketBacklog(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sender, err := New(ctx, proto.ParseIP("fd00::1"), "sender", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := New(ctx, proto.ParseIP("fd00::2"), "receiver", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := proto.ParseIP("fd00::3")
+	receiver.AddExternalRoute(proto.ExternalRoute{
+		Name: "blocked", Subnet: proto.NewHostOnlySubnet(dest),
+		SendPacket: func([]byte) error { <-ctx.Done(); return ctx.Err() },
+	})
+	if err := backend_pair.RunPair(ctx, sender, receiver, 1500); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 4*time.Second, "external route", func() bool {
+		hop, err := sender.router.NextHop(dest)
+		return err == nil && hop == receiver.IP()
+	})
+	session, ok := sessionConnected(receiver, sender.IP())
+	if !ok {
+		t.Fatal("receiver disconnected")
+	}
+	waitForCondition(t, time.Second, "full inbound queue", func() bool {
+		for range dataQueueSize {
+			packet := make([]byte, 40)
+			packet[0], packet[7] = 0x60, 64
+			copy(packet[8:24], sender.IP())
+			copy(packet[24:], dest)
+			if err := sender.SendPacket(packet); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return len(session.packets) == cap(session.packets)
+	})
+	advertised := proto.ParseIP("fd00::4")
+	sender.AddExternalName("advertised", advertised)
+	waitForCondition(t, 3*time.Second, "routing update despite blocked receiver", func() bool {
+		return receiver.LookupIP("advertised") == advertised
+	})
 }

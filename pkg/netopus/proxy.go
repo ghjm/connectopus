@@ -73,5 +73,5 @@ func (n *Node) sendProxyPacket(packet []byte) error {
 	wire[0] = byte(proto.MessageTypeProxy)
 	copy(wire[1:], packet)
 	header.IPv6(wire[1:]).SetHopLimit(ip.HopLimit() - 1)
-	return session.sendAsync(wire)
+	return session.sendData(wire)
 }
