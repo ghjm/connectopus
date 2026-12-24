@@ -119,6 +119,18 @@ func compareUint64(a, b uint64) int {
 	return 0
 }
 
+const (
+	dataQueueSize    = 256
+	controlQueueSize = 32
+	maxControlBurst  = 8
+)
+
+type inboundPacket struct {
+	active context.Context
+	data   []byte
+	proxy  bool
+}
+
 type writeRequest struct {
 	ctx    context.Context
 	data   []byte
@@ -160,10 +172,12 @@ type protoSession struct {
 	cost       float32
 	localNonce string
 
-	readChan  chan proto.Message
-	writeChan chan writeRequest
-	events    chan sessionEvent
-	wg        sync.WaitGroup
+	readChan      chan proto.Message
+	dataWrites    chan writeRequest
+	controlWrites chan writeRequest
+	packets       chan inboundPacket
+	events        chan sessionEvent
+	wg            sync.WaitGroup
 
 	// Owned by the session event loop
 	identified   bool
@@ -325,43 +339,69 @@ func (p *protoSession) backendReadLoop() {
 	}
 }
 
-func (p *protoSession) writeLoop() {
-	for {
+// Prefer control, but give waiting data a turn after a bounded burst.
+func (p *protoSession) nextWrite(burst int) (writeRequest, int) {
+	if burst >= maxControlBurst {
 		select {
-		case <-p.ctx.Done():
+		case req := <-p.dataWrites:
+			return req, 0
+		default:
+		}
+	} else {
+		select {
+		case req := <-p.controlWrites:
+			return req, burst + 1
+		default:
+		}
+	}
+	select {
+	case <-p.ctx.Done():
+		return writeRequest{}, 0
+	case req := <-p.controlWrites:
+		return req, burst + 1
+	case req := <-p.dataWrites:
+		return req, 0
+	}
+}
+
+func (p *protoSession) writeLoop() {
+	burst := 0
+	for p.ctx.Err() == nil {
+		req, next := p.nextWrite(burst)
+		if p.ctx.Err() != nil {
 			return
-		case req := <-p.writeChan:
-			if req.ctx != nil && req.ctx.Err() != nil {
+		}
+		burst = next
+		if req.ctx != nil && req.ctx.Err() != nil {
+			continue
+		}
+		err := p.conn.WriteMessage(req.data)
+		if req.result != nil {
+			select {
+			case req.result <- err:
+			case <-p.ctx.Done():
+			}
+		}
+		if err != nil {
+			if errors.Is(err, backends.ErrExceedsMTU) {
+				log.Debugf("protocol write skipped: %s", err)
 				continue
 			}
-			err := p.conn.WriteMessage(req.data)
-			if req.result != nil {
-				select {
-				case req.result <- err:
-				case <-p.ctx.Done():
-				}
+			if p.ctx.Err() == nil {
+				log.Warnf("protocol write error: %s", err)
+				p.cancel()
 			}
-			if err != nil {
-				if errors.Is(err, backends.ErrExceedsMTU) {
-					log.Debugf("protocol write skipped: %s", err)
-					continue
-				}
-				if p.ctx.Err() == nil {
-					log.Warnf("protocol write error: %s", err)
-					p.cancel()
-				}
-				return
-			}
+			return
 		}
 	}
 }
 
-func (p *protoSession) sendAsync(data []byte) error {
+func (p *protoSession) sendData(data []byte) error {
 	if p.ctx.Err() != nil {
 		return p.ctx.Err()
 	}
 	select {
-	case p.writeChan <- writeRequest{data: data}:
+	case p.dataWrites <- writeRequest{data: data}:
 		return nil
 	case <-p.ctx.Done():
 		return p.ctx.Err()
@@ -370,13 +410,13 @@ func (p *protoSession) sendAsync(data []byte) error {
 	}
 }
 
-func (p *protoSession) sendSync(ctx context.Context, data []byte) error {
+func (p *protoSession) sendControlSync(ctx context.Context, data []byte) error {
 	if p.ctx.Err() != nil {
 		return p.ctx.Err()
 	}
 	result := make(chan error, 1)
 	select {
-	case p.writeChan <- writeRequest{ctx: ctx, data: data, result: result}:
+	case p.controlWrites <- writeRequest{ctx: ctx, data: data, result: result}:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-p.ctx.Done():
@@ -393,9 +433,11 @@ func (p *protoSession) sendSync(ctx context.Context, data []byte) error {
 }
 
 func (p *protoSession) sendControl(data []byte) {
-	err := p.sendAsync(data)
-	if err != nil && !errors.Is(err, errWriteQueueFull) && !errors.Is(err, context.Canceled) {
-		log.Warnf("protocol control write error: %s", err)
+	select {
+	case p.controlWrites <- writeRequest{data: data}:
+	case <-p.ctx.Done():
+	default:
+		log.Debug("protocol control queue full")
 	}
 }
 
@@ -453,7 +495,7 @@ func (p *protoSession) oobRoleKey() (proto.IP, proto.IP) {
 	return p.n.addr, p.remoteAddr.Get()
 }
 
-func (p *protoSession) isoobListener() bool {
+func (p *protoSession) isOOBListener() bool {
 	local, remote := p.oobRoleKey()
 	return strings.Compare(string(local), string(remote)) < 0
 }
@@ -713,7 +755,7 @@ func (p *protoSession) startActive() {
 	ctx := p.activeCtx
 	p.activeStart = time.Now()
 	p.connectionState.Set(connectionStateInit)
-	if p.isoobListener() {
+	if p.isOOBListener() {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -899,6 +941,37 @@ func (p *protoSession) handleActivate(msg *proto.ActivateMessage) {
 	}
 }
 
+// A slow stack or external route must not stall the session event loop.
+func (p *protoSession) queuePacket(data []byte, proxy bool) {
+	if !p.active || p.connectionState.Get() != connectionStateConnected {
+		return
+	}
+	select {
+	case p.packets <- inboundPacket{active: p.activeCtx, data: data, proxy: proxy}:
+	default:
+	}
+}
+
+func (p *protoSession) packetLoop() {
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case packet := <-p.packets:
+			if packet.active.Err() != nil {
+				continue
+			}
+			if packet.proxy {
+				if err := p.n.sendProxyPacket(packet.data); err != nil {
+					log.Debugf("proxy packet: %v", err)
+				}
+			} else if err := p.n.SendPacket(packet.data); err != nil && !errors.Is(err, context.Canceled) {
+				log.Warnf("packet sending error: %s", err)
+			}
+		}
+	}
+}
+
 func (p *protoSession) handleMessage(data proto.Message) {
 	msgAny, err := data.Unmarshal()
 	if err != nil {
@@ -915,18 +988,9 @@ func (p *protoSession) handleMessage(data proto.Message) {
 		p.sendKeepaliveReply()
 	case *proto.KeepaliveReplyMessage:
 	case []byte:
-		if p.active && p.connectionState.Get() == connectionStateConnected {
-			err = p.n.SendPacket(data)
-			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Warnf("packet sending error: %s", err)
-			}
-		}
+		p.queuePacket(msg, false)
 	case proto.ProxyPacket:
-		if p.active && p.connectionState.Get() == connectionStateConnected {
-			if err := p.n.sendProxyPacket(msg); err != nil {
-				log.Debugf("proxy packet: %v", err)
-			}
-		}
+		p.queuePacket(msg, true)
 	case *proto.OOBMessage:
 		if p.active && p.connectionState.Get() == connectionStateConnected {
 			err = p.n.sendOOBMessage(p.ctx, msg)
@@ -1219,26 +1283,22 @@ func (n *Node) RunProtocol(ctx context.Context, cost float32, conn backends.Back
 		return
 	}
 	p := &protoSession{
-		n:            n,
-		ctx:          protoCtx,
-		cancel:       protoCancel,
-		conn:         conn,
-		cost:         cost,
-		localNonce:   localNonce,
-		readChan:     make(chan proto.Message),
-		writeChan:    make(chan writeRequest, 256),
-		events:       make(chan sessionEvent, 64),
-		routeUpdates: make(chan *proto.RoutingUpdate, 32),
+		n:             n,
+		ctx:           protoCtx,
+		cancel:        protoCancel,
+		conn:          conn,
+		cost:          cost,
+		localNonce:    localNonce,
+		readChan:      make(chan proto.Message),
+		dataWrites:    make(chan writeRequest, dataQueueSize),
+		controlWrites: make(chan writeRequest, controlQueueSize),
+		packets:       make(chan inboundPacket, dataQueueSize),
+		events:        make(chan sessionEvent, 64),
+		routeUpdates:  make(chan *proto.RoutingUpdate, 32),
 	}
-	p.wg.Add(2)
-	go func() {
-		defer p.wg.Done()
-		p.backendReadLoop()
-	}()
-	go func() {
-		defer p.wg.Done()
-		p.writeLoop()
-	}()
+	p.wg.Go(p.packetLoop)
+	p.wg.Go(p.backendReadLoop)
+	p.wg.Go(p.writeLoop)
 	p.eventLoop()
 	p.stopActive()
 	_ = p.conn.Close()
@@ -1351,7 +1411,7 @@ func (n *Node) SendPacket(packet []byte) error {
 	if nextHopSess == nil {
 		return fmt.Errorf("no connection to next hop %s", nextHop)
 	}
-	err = nextHopSess.sendAsync(packet)
+	err = nextHopSess.sendData(packet)
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errWriteQueueFull) {
 		log.Warnf("packet write error: %s", err)
 	}
@@ -1395,7 +1455,7 @@ func (n *Node) sendOOBMessage(ctx context.Context, msg *proto.OOBMessage) error 
 	if err != nil {
 		return fmt.Errorf("OOB marshal error: %w", err)
 	}
-	err = nextHopSess.sendAsync(msgBytes)
+	err = nextHopSess.sendData(msgBytes)
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errWriteQueueFull) {
 		log.Warnf("packet write error: %s", err)
 	}
@@ -1408,7 +1468,7 @@ func (p *protoSession) sendRoutingOOB(ctx context.Context, msg *proto.OOBMessage
 	if err != nil {
 		return fmt.Errorf("RouteOOB marshal error: %w", err)
 	}
-	return p.sendSync(ctx, msgBytes)
+	return p.sendControlSync(ctx, msgBytes)
 }
 
 // floodRoutingUpdate forwards a message to all neighbors except one (likely the one we received it from)
