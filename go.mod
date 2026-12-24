@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/99designs/gqlgen v0.17.98
-	github.com/ghjm/golib v0.0.0-20261223085018-78b05dd40a15
+	github.com/ghjm/golib v0.0.0-20261224063245-dc57bee40d90
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/google/uuid v1.6.0

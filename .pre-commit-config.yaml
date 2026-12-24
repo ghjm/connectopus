@@ -5,9 +5,14 @@ repos:
     hooks:
       - id: go-fmt
       - id: golangci-lint
-      - id: go-unit-tests
   - repo: local
     hooks:
+      - id: go-unit-tests
+        name: Go unit tests
+        language: system
+        entry: env GOWORK=off go test -race -count=1 ./...
+        pass_filenames: false
+        files: '\.go$|^go\.(mod|sum)$'
       - id: ui-lint
         name: UI linting & formatting
         files: \.tsx?$
@@ -16,6 +21,7 @@ repos:
         entry: .pre-commit-scripts/ui-lint.sh
       - id: build-platforms
         name: Build Platforms
+        pass_filenames: false
         files: \.go$
         types: [file]
         language: script
