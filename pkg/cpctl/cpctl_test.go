@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"github.com/ghjm/connectopus/pkg/config"
 	"github.com/ghjm/connectopus/pkg/links/netns"
 	"github.com/ghjm/connectopus/pkg/proto"
@@ -16,13 +17,11 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
-
-type statusNode struct{ proto.Netopus }
-
-func (statusNode) Status() *proto.Status { return &proto.Status{} }
 
 func TestCpctl(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
@@ -63,15 +62,15 @@ func TestCpctl(t *testing.T) {
 	}
 	r := Server{
 		Resolver: Resolver{
-			GetConfig: func() *config.Config {
+			GetConfig: func() (*config.Config, proto.SignedConfig) {
 				return &config.Config{
 					Global: config.Global{
 						AuthorizedKeys: []proto.MarshalablePublicKey{mpk},
 						LastUpdated:    time.Now(),
 					},
-				}
+				}, proto.SignedConfig{YAML: []byte("# original\n"), Signature: []byte("signature")}
 			},
-			GetNetopus: func() proto.Netopus { return statusNode{} },
+			GetStatus: func() *proto.Status { return &proto.Status{} },
 			GetProxyStatus: func() []proxies.Status {
 				return []proxies.Status{{Proxy: config.Proxy{Label: "web", Role: "listen", Network: "tcp", Address: "localhost:8080"}, Active: 3, SelectedDialer: "next"}}
 			},
@@ -97,6 +96,13 @@ func TestCpctl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg, err := c.GetConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Config.Yaml != "# original\n" || cfg.Config.Signature != "signature" {
+		t.Fatalf("unexpected signed config: %+v", cfg)
+	}
 	status, err := c.GetStatus(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -104,8 +110,35 @@ func TestCpctl(t *testing.T) {
 	if p := status.Status.Proxies; len(p) != 1 || p[0].Active != 3 || p[0].SelectedDialer != "next" || p[0].Label != "web" {
 		t.Fatalf("unexpected proxies %+v", p)
 	}
-	_, err = c.GetNetns(ctx, nil)
+	_, err = c.ListNamespaces(ctx, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFindUniqueSocket(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses XDG_CONFIG_HOME")
+	}
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("CPCTL_SOCK", "")
+	if _, err := FindUniqueSocket(""); !errors.Is(err, ErrNoNode) {
+		t.Fatal(err)
+	}
+	for _, node := range []string{"one", "two"} {
+		path := filepath.Join(dir, "connectopus", node, "cpctl.sock")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := FindUniqueSocket(node); err != nil || got != path {
+			t.Fatal(got, err)
+		}
+	}
+	if _, err := FindUniqueSocket(""); !errors.Is(err, ErrMultipleNode) {
 		t.Fatal(err)
 	}
 }

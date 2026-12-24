@@ -114,7 +114,7 @@ func (m *Manager) newFlow(ctx context.Context, t *transport, listener *endpoint,
 		return nil
 	}
 	for _, peer := range m.candidates(listener.Proxy) {
-		c, err := t.DialUDP(0, net.IP(peer.addr), proxyPort)
+		c, err := t.DialUDP(0, peer.addr, proxyPort)
 		if err != nil {
 			continue
 		}

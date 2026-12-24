@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/ghjm/connectopus/pkg/backends"
 	"github.com/ghjm/connectopus/pkg/config"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/pion/dtls/v3"
 	log "github.com/sirupsen/logrus"
 	"net"
@@ -23,7 +24,7 @@ type dtlsBackend struct {
 // MTU is reduced by the size of an IPv6 header and UDP header
 const MTU = 1500 - 40 - 8
 
-func (b *dtlsBackend) MTU() int {
+func (b *dtlsBackend) MTU() uint16 {
 	return MTU
 }
 
@@ -64,7 +65,7 @@ func (b *dtlsBackend) IsServer() bool {
 }
 
 type Dialer struct {
-	DestAddr           net.IP
+	DestAddr           proto.IP
 	DestPort           uint16
 	Cost               float32
 	PSK                string
@@ -103,7 +104,7 @@ func handshake(ctx context.Context, conn *dtls.Conn) error {
 }
 
 func (d *Dialer) Run(ctx context.Context, pr backends.ProtocolRunner) error {
-	addr := &net.UDPAddr{IP: d.DestAddr, Port: int(d.DestPort)}
+	addr := &net.UDPAddr{IP: net.IP(d.DestAddr), Port: int(d.DestPort)}
 	opts := d.options()
 	go backends.RunDialer(ctx, pr, d.Cost, func() (backends.BackendConnection, error) {
 		log.Debugf("dtls dialing %s", addr)
@@ -124,13 +125,17 @@ func (d *Dialer) Run(ctx context.Context, pr backends.ProtocolRunner) error {
 
 // RunDialerFromConfig runs a dialer from settings in a config.Params
 func RunDialerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost float32, params config.Params) error {
-	ip, port, err := params.GetHostPort("peer")
+	peer, err := params.RequireHostPort("peer")
+	if err != nil {
+		return err
+	}
+	endpoint, err := peer.Resolve(ctx)
 	if err != nil {
 		return fmt.Errorf("error parsing peer: %w", err)
 	}
 	d := &Dialer{
-		DestAddr: ip,
-		DestPort: port,
+		DestAddr: endpoint.IP,
+		DestPort: endpoint.Port,
 		Cost:     cost,
 	}
 	psk, ok := params["psk"]
@@ -176,7 +181,7 @@ func RunDialerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost f
 }
 
 type Listener struct {
-	ListenAddr        net.IP
+	ListenAddr        proto.IP
 	ListenPort        uint16
 	Cost              float32
 	PSK               string
@@ -205,7 +210,7 @@ func (l *Listener) options() []dtls.ServerOption {
 }
 
 func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Addr, error) {
-	addr := &net.UDPAddr{IP: l.ListenAddr, Port: int(l.ListenPort)}
+	addr := &net.UDPAddr{IP: net.IP(l.ListenAddr), Port: int(l.ListenPort)}
 	li, err := dtls.ListenWithOptions("udp", addr, l.options()...)
 	if err != nil {
 		return nil, err
@@ -268,16 +273,13 @@ func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Add
 
 // RunListenerFromConfig runs a listener from settings in a config.Params
 func RunListenerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost float32, params config.Params) error {
-	listenPort, err := params.GetPort("port")
+	listenPort, err := params.RequirePort("port")
 	if err != nil {
 		return fmt.Errorf("invalid port number in listener: %w", err)
 	}
-	var listenIP net.IP
-	if _, ok := params["listen_ip"]; ok {
-		listenIP, err = params.GetIP("listen_ip")
-		if err != nil {
-			return fmt.Errorf("invalid listen_ip value: %w", err)
-		}
+	listenIP, err := params.IPOrDefault("listen_ip", "")
+	if err != nil {
+		return err
 	}
 	l := &Listener{
 		ListenAddr: listenIP,

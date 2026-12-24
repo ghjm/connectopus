@@ -3,6 +3,7 @@ package backend_dtls
 import (
 	"context"
 	"github.com/ghjm/connectopus/pkg/backends/channel_runner"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/makecert"
 	"github.com/pion/dtls/v3"
 	"go.uber.org/goleak"
@@ -50,7 +51,7 @@ func TestBackendDtlsPSK(t *testing.T) {
 		t.Fatalf("error converting port to integer: %s", err)
 	}
 	d := Dialer{
-		DestAddr: net.ParseIP("127.0.0.1"),
+		DestAddr: proto.ParseIP("127.0.0.1"),
 		// #nosec G115
 		DestPort: uint16(port),
 		PSK:      "test-psk",
@@ -82,7 +83,7 @@ func TestBackendDtlsStalledHandshakeDoesNotBlockOthers(t *testing.T) {
 	n1 := channel_runner.NewChannelRunner()
 	n2 := channel_runner.NewChannelRunner()
 	l := Listener{
-		ListenAddr: net.ParseIP("127.0.0.1"),
+		ListenAddr: proto.ParseIP("127.0.0.1"),
 		PSK:        "test-psk",
 	}
 	addr, err := l.Run(ctx, n1)
@@ -124,7 +125,7 @@ func TestBackendDtlsStalledHandshakeDoesNotBlockOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	validDialer := Dialer{
-		DestAddr: net.ParseIP("127.0.0.1"),
+		DestAddr: proto.ParseIP("127.0.0.1"),
 		DestPort: uint16(port),
 		PSK:      "test-psk",
 	}
@@ -187,7 +188,7 @@ func TestBackendDtlsCerts(t *testing.T) {
 		t.Fatalf("error converting port to integer: %s", err)
 	}
 	d := Dialer{
-		DestAddr: net.ParseIP("127.0.0.1"),
+		DestAddr: proto.ParseIP("127.0.0.1"),
 		// #nosec G115
 		DestPort:   uint16(port),
 		RootCAs:    ca.Pool,

@@ -88,6 +88,9 @@ var ErrMultipleNode = fmt.Errorf("multiple running nodes found")
 
 func FindSockets(socketNode string) ([]string, error) {
 	dataDirs, err := config.FindDataDirs(socketNode)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +106,7 @@ func FindSockets(socketNode string) ([]string, error) {
 	return socketFiles, nil
 }
 
-func FindSocket(socketNode string) (string, error) {
+func FindUniqueSocket(socketNode string) (string, error) {
 	envSock := os.Getenv("CPCTL_SOCK")
 	if envSock != "" {
 		return envSock, nil
@@ -125,7 +128,7 @@ func FindSocket(socketNode string) (string, error) {
 func NewSocketClient(socketFile string, socketNode string, authToken string, proxyTo string) (*Client, error) {
 	if socketFile == "" {
 		var err error
-		socketFile, err = FindSocket(socketNode)
+		socketFile, err = FindUniqueSocket(socketNode)
 		if err != nil {
 			return nil, err
 		}
@@ -171,11 +174,20 @@ func NewSocketClient(socketFile string, socketNode string, authToken string, pro
 	return NewClient(client, clientURL, &clientv2.Options{}), nil
 }
 
+type ClientOptions struct {
+	SocketFile    string
+	SocketNode    string
+	KeyFile       string
+	KeyText       string
+	TokenDuration string
+	ProxyTo       string
+}
+
 // NewTokenAndSocketClient generates a token and then uses it to create a new socket client
-func NewTokenAndSocketClient(socketFile string, socketNode string, keyFile string, keyText string, tokenDuration string, proxyTo string) (*Client, error) {
-	tok, err := GenToken(keyFile, keyText, tokenDuration)
+func NewTokenAndSocketClient(o ClientOptions) (*Client, error) {
+	tok, err := GenToken(o.KeyFile, o.KeyText, o.TokenDuration)
 	if err != nil {
 		return nil, fmt.Errorf("error generating token: %w", err)
 	}
-	return NewSocketClient(socketFile, socketNode, tok, proxyTo)
+	return NewSocketClient(o.SocketFile, o.SocketNode, tok, o.ProxyTo)
 }

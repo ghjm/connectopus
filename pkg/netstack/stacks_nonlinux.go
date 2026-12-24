@@ -4,10 +4,10 @@ package netstack
 
 import (
 	"context"
-	"net"
+	"github.com/ghjm/connectopus/pkg/proto"
 )
 
-func NewStackDefault(ctx context.Context, addr net.IP, mtu uint16) (NetStack, error) {
+func NewStackDefault(ctx context.Context, addr proto.IP, mtu uint16) (NetStack, error) {
 	return NewStackChannel(ctx, addr, mtu)
 }
 

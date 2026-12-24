@@ -36,7 +36,7 @@ type DirectiveRoot struct {
 
 type ComplexityRoot struct {
 	AvailableNodesResult struct {
-		Node func(childComplexity int) int
+		Nodes func(childComplexity int) int
 	}
 
 	Mutation struct {
@@ -81,12 +81,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 	_ = ec
 	switch typeName + "." + field {
 
-	case "AvailableNodesResult.node":
-		if e.ComplexityRoot.AvailableNodesResult.Node == nil {
+	case "AvailableNodesResult.nodes":
+		if e.ComplexityRoot.AvailableNodesResult.Nodes == nil {
 			break
 		}
 
-		return e.ComplexityRoot.AvailableNodesResult.Node(childComplexity), true
+		return e.ComplexityRoot.AvailableNodesResult.Nodes(childComplexity), true
 
 	case "Mutation.selectNode":
 		if e.ComplexityRoot.Mutation.SelectNode == nil {
@@ -107,7 +107,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Query.AvailableNodes(childComplexity), true
 
-	case "SelectNodeResult.mutationID":
+	case "SelectNodeResult.mutationId":
 		if e.ComplexityRoot.SelectNodeResult.MutationID == nil {
 			break
 		}
@@ -219,16 +219,16 @@ var parsedSchema = gqlparser.MustLoadSchema(sources...)
 
 func (ec *executionContext) childFields_AvailableNodesResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
-	case "node":
-		return ec.fieldContext_AvailableNodesResult_node(ctx, field)
+	case "nodes":
+		return ec.fieldContext_AvailableNodesResult_nodes(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AvailableNodesResult", field.Name)
 }
 
 func (ec *executionContext) childFields_SelectNodeResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
-	case "mutationID":
-		return ec.fieldContext_SelectNodeResult_mutationID(ctx, field)
+	case "mutationId":
+		return ec.fieldContext_SelectNodeResult_mutationId(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type SelectNodeResult", field.Name)
 }
@@ -451,16 +451,16 @@ func (ec *executionContext) field___Type_inputFields_args(ctx context.Context, r
 
 // region    **************************** field.gotpl *****************************
 
-func (ec *executionContext) _AvailableNodesResult_node(ctx context.Context, field graphql.CollectedField, obj *AvailableNodesResult) (ret graphql.Marshaler) {
+func (ec *executionContext) _AvailableNodesResult_nodes(ctx context.Context, field graphql.CollectedField, obj *AvailableNodesResult) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_AvailableNodesResult_node(ctx, field)
+			return ec.fieldContext_AvailableNodesResult_nodes(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.Node, nil
+			return obj.Nodes, nil
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
@@ -470,7 +470,7 @@ func (ec *executionContext) _AvailableNodesResult_node(ctx context.Context, fiel
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_AvailableNodesResult_node(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_AvailableNodesResult_nodes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("AvailableNodesResult", field, false, false, "String")
 }
 
@@ -626,13 +626,13 @@ func (ec *executionContext) fieldContext_Query___schema(_ context.Context, field
 	return fc, nil
 }
 
-func (ec *executionContext) _SelectNodeResult_mutationID(ctx context.Context, field graphql.CollectedField, obj *SelectNodeResult) (ret graphql.Marshaler) {
+func (ec *executionContext) _SelectNodeResult_mutationId(ctx context.Context, field graphql.CollectedField, obj *SelectNodeResult) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_SelectNodeResult_mutationID(ctx, field)
+			return ec.fieldContext_SelectNodeResult_mutationId(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
 			return obj.MutationID, nil
@@ -645,7 +645,7 @@ func (ec *executionContext) _SelectNodeResult_mutationID(ctx context.Context, fi
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_SelectNodeResult_mutationID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_SelectNodeResult_mutationId(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("SelectNodeResult", field, false, false, "ID")
 }
 
@@ -1741,8 +1741,8 @@ func (ec *executionContext) _AvailableNodesResult(ctx context.Context, sel ast.S
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("AvailableNodesResult")
-		case "node":
-			out.Values[i] = ec._AvailableNodesResult_node(ctx, field, obj)
+		case "nodes":
+			out.Values[i] = ec._AvailableNodesResult_nodes(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -1873,8 +1873,8 @@ func (ec *executionContext) _SelectNodeResult(ctx context.Context, sel ast.Selec
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("SelectNodeResult")
-		case "mutationID":
-			out.Values[i] = ec._SelectNodeResult_mutationID(ctx, field, obj)
+		case "mutationId":
+			out.Values[i] = ec._SelectNodeResult_mutationId(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

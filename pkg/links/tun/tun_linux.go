@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/chanreader"
 	"github.com/songgao/water"
 	"github.com/vishvananda/netlink"
@@ -14,39 +15,27 @@ import (
 )
 
 type Link struct {
-	chanreader.Publisher
-	ctx    context.Context
-	tunRWC io.ReadWriteCloser
-	mtu    uint16
+	publisher *chanreader.Publisher
+	ctx       context.Context
+	tunRWC    io.ReadWriteCloser
+	mtu       uint16
 }
 
-type linkOptInfo struct {
-	setUser bool
-	uid     uint
-	gid     uint
-	persist bool
-	check   bool
-}
-
-func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16, opts ...func(*linkOptInfo)) (*water.Interface, error) {
-	linkOpts := linkOptInfo{}
-	for _, o := range opts {
-		o(&linkOpts)
-	}
+func SetupLink(deviceName string, tunAddr proto.IP, subnet proto.Subnet, mtu uint16, linkOpts Options) (*water.Interface, error) {
 	persistTun := true
 	nl, err := netlink.LinkByName(deviceName)
 	nle := netlink.LinkNotFoundError{}
 	if errors.As(err, &nle) {
-		if linkOpts.check {
+		if linkOpts.Check {
 			return nil, fmt.Errorf("tun device %s does not exist", deviceName)
 		}
-		persistTun = linkOpts.persist
+		persistTun = linkOpts.Persist
 	} else if err != nil {
 		return nil, fmt.Errorf("error accessing tun device: %w", err)
 	}
 	var tunIf *water.Interface
 	success := false
-	if !linkOpts.check {
+	if !linkOpts.Check {
 		waterCfg := water.Config{
 			DeviceType: water.TUN,
 			PlatformSpecificParams: water.PlatformSpecificParams{
@@ -54,10 +43,10 @@ func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16,
 				Persist: persistTun,
 			},
 		}
-		if linkOpts.setUser {
+		if linkOpts.SetUser {
 			waterCfg.Permissions = &water.DevicePermissions{
-				Owner: linkOpts.uid,
-				Group: linkOpts.gid,
+				Owner: linkOpts.UID,
+				Group: linkOpts.GID,
 			}
 		}
 		tunIf, err = water.New(waterCfg)
@@ -85,18 +74,18 @@ func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16,
 	tunMask := net.CIDRMask(8*net.IPv6len, 8*net.IPv6len)
 	found := false
 	for _, addr := range addrs {
-		if addr.IP.Equal(tunAddr) && addr.Mask.String() == tunMask.String() {
+		if addr.IP.Equal(net.IP(tunAddr)) && addr.Mask.String() == tunMask.String() {
 			found = true
 			break
 		}
 	}
 	if !found {
-		if linkOpts.check {
+		if linkOpts.Check {
 			return nil, fmt.Errorf("tun device %s does not have address %s", deviceName, tunAddr.String())
 		}
 		err = netlink.AddrAdd(nl, &netlink.Addr{
 			IPNet: &net.IPNet{
-				IP:   tunAddr,
+				IP:   net.IP(tunAddr),
 				Mask: net.CIDRMask(8*net.IPv6len, 8*net.IPv6len),
 			},
 		})
@@ -106,7 +95,7 @@ func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16,
 	}
 
 	if nl.Attrs().MTU != int(mtu) {
-		if linkOpts.check {
+		if linkOpts.Check {
 			return nil, fmt.Errorf("tun device %s has MTU %d but should be %d", deviceName, nl.Attrs().MTU, mtu)
 		}
 		err = netlink.LinkSetMTU(nl, int(mtu))
@@ -116,7 +105,7 @@ func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16,
 	}
 
 	if nl.Attrs().Flags&net.FlagUp == 0 {
-		if linkOpts.check {
+		if linkOpts.Check {
 			return nil, fmt.Errorf("tun device %s is down", deviceName)
 		}
 		err = netlink.LinkSetUp(nl)
@@ -132,21 +121,21 @@ func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16,
 	found = false
 	for _, route := range routes {
 		if route.Scope == netlink.SCOPE_UNIVERSE &&
-			route.Src.Equal(tunAddr) &&
+			route.Src.Equal(net.IP(tunAddr)) &&
 			route.Dst.String() == subnet.String() {
 			found = true
 			break
 		}
 	}
 	if !found {
-		if linkOpts.check {
+		if linkOpts.Check {
 			return nil, fmt.Errorf("tun device %s does not have a route to %s", deviceName, subnet.String())
 		}
 		route := netlink.Route{
 			LinkIndex: nl.Attrs().Index,
 			Scope:     netlink.SCOPE_UNIVERSE,
-			Src:       tunAddr,
-			Dst:       subnet,
+			Src:       net.IP(tunAddr),
+			Dst:       subnet.AsIPNet(),
 		}
 		err = netlink.RouteAdd(&route)
 		if err != nil {
@@ -158,29 +147,9 @@ func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16,
 	return tunIf, nil
 }
 
-func WithUidGid(uid uint, gid uint) func(info *linkOptInfo) {
-	return func(o *linkOptInfo) {
-		o.setUser = true
-		o.uid = uid
-		o.gid = gid
-	}
-}
-
-func WithPersist() func(info *linkOptInfo) {
-	return func(o *linkOptInfo) {
-		o.persist = true
-	}
-}
-
-func WithCheck() func(info *linkOptInfo) {
-	return func(o *linkOptInfo) {
-		o.check = true
-	}
-}
-
 // New returns a link.Link connected to a newly created Linux tun/tap device.
-func New(ctx context.Context, deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16) (*Link, error) {
-	tunIf, err := SetupLink(deviceName, tunAddr, subnet, mtu)
+func New(ctx context.Context, deviceName string, tunAddr proto.IP, subnet proto.Subnet, mtu uint16) (*Link, error) {
+	tunIf, err := SetupLink(deviceName, tunAddr, subnet, mtu, Options{})
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +162,7 @@ func New(ctx context.Context, deviceName string, tunAddr net.IP, subnet *net.IPN
 		<-ctx.Done()
 		_ = tunIf.Close()
 	}()
-	l.Publisher = *chanreader.NewPublisher(ctx, tunIf, chanreader.WithBufferSize(int(mtu)))
+	l.publisher = chanreader.NewPublisher(ctx, tunIf, chanreader.WithBufferSize(int(mtu)))
 	return l, nil
 }
 

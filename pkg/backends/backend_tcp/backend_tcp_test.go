@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"github.com/ghjm/connectopus/pkg/backends/channel_runner"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/makecert"
 	"go.uber.org/goleak"
 	"net"
@@ -33,7 +34,7 @@ func TestBackendTCP(t *testing.T) {
 		t.Fatalf("error converting port to integer: %s", err)
 	}
 	d := Dialer{
-		DestAddr: net.ParseIP("127.0.0.1"),
+		DestAddr: proto.ParseIP("127.0.0.1"),
 		// #nosec G115
 		DestPort: uint16(port),
 	}
@@ -91,7 +92,7 @@ func TestBackendTLS(t *testing.T) {
 		t.Fatalf("error converting port to integer: %s", err)
 	}
 	d := Dialer{
-		DestAddr: net.ParseIP("127.0.0.1"),
+		DestAddr: proto.ParseIP("127.0.0.1"),
 		// #nosec G115
 		DestPort: uint16(port),
 		TLS: &tls.Config{

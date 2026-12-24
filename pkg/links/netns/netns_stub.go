@@ -4,26 +4,22 @@ package netns
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/chanreader"
-	"net"
 	"os/exec"
 )
 
 type Link struct {
-	chanreader.Publisher
+	publisher *chanreader.Publisher
 }
 
-func New(ctx context.Context, addr net.IP, domain string, dnsServer string, mods ...func()) (*Link, error) {
-	return nil, fmt.Errorf("not implemented")
-}
-
-func WithMTU(mtu uint16) func() {
-	return nil
+func New(ctx context.Context, addr proto.IP, domain string, dnsServer string, params Options) (*Link, error) {
+	return nil, errors.ErrUnsupported
 }
 
 func (ns *Link) SendPacket(packet []byte) error {
-	return fmt.Errorf("not implemented")
+	return errors.ErrUnsupported
 }
 
 func (ns *Link) PID() int {
@@ -35,9 +31,9 @@ func (ns *Link) MTU() uint16 {
 }
 
 func (ns *Link) RunInNamespace(ctx context.Context, command string, prep func(*exec.Cmd) error) (*exec.Cmd, error) {
-	return nil, fmt.Errorf("not implemented")
+	return nil, errors.ErrUnsupported
 }
 
 func RunShim(fd int, tunif string, mtu uint16, addr string, domain string, dnsServer string) error {
-	return fmt.Errorf("not implemented")
+	return errors.ErrUnsupported
 }

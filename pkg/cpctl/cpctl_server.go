@@ -16,6 +16,7 @@ import (
 )
 
 type Server struct {
+	OOBNode ui_embed.OOBNode
 	Resolver
 	SigningMethod jwt.SigningMethod
 }
@@ -24,7 +25,7 @@ func (s *Server) runServer(ctx context.Context, li net.Listener, mux http.Handle
 	serverMux := mux
 	if auth {
 		var authKeys []string
-		cfg := s.GetConfig()
+		cfg, _ := s.GetConfig()
 		if cfg != nil {
 			for _, k := range cfg.Global.AuthorizedKeys {
 				authKeys = append(authKeys, k.String())
@@ -95,7 +96,7 @@ func (s *Server) ServeHTTP(ctx context.Context, li net.Listener) error {
 	mux.Handle("/", ui_embed.GetUIHandler())
 	mux.HandleFunc("/api", ui_embed.PlaygroundHandler)
 	mux.Handle("/query", handler.NewDefaultServer(NewExecutableSchema(Config{Resolvers: s})))
-	p := ui_embed.NewProxy(ui_embed.OOBDialer(s.GetNetopus()), ui_embed.OOBDirector)
+	p := ui_embed.NewProxy(ui_embed.OOBDialer(s.OOBNode), ui_embed.OOBDirector)
 	mux.Handle("/proxy/", p)
 	sanitizedMux := ui_embed.GetUISanitizer(mux.ServeHTTP)
 	s.runServer(ctx, li, sanitizedMux, true)

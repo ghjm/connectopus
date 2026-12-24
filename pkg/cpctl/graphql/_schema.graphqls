@@ -38,10 +38,10 @@ type StatusGlobal {
 type StatusNode {
   name: String!
   addr: String!
-  conns: [StatusNodeConn!]!
+  connections: [StatusNodeConnection!]!
 }
 
-type StatusNodeConn {
+type StatusNodeConnection {
   subnet: String!
   cost: Float!
 }

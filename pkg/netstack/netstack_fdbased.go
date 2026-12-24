@@ -5,6 +5,7 @@ package netstack
 import (
 	"context"
 	"fmt"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/broker"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -22,7 +23,7 @@ import (
 
 // netStackFdbased implements NetStack, using gVisor with an fdbased endpoint
 type netStackFdbased struct {
-	addr         net.IP
+	addr         proto.IP
 	stack        *stack.Stack
 	endpoint     stack.LinkEndpoint
 	packetBroker broker.Broker[[]byte]
@@ -35,7 +36,7 @@ func (ns *netStackFdbased) MTU() uint16 {
 }
 
 // NewStackFdbased creates a new fdbased network stack
-func NewStackFdbased(ctx context.Context, addr net.IP, mtu uint16) (NetStack, error) {
+func NewStackFdbased(ctx context.Context, addr proto.IP, mtu uint16) (NetStack, error) {
 	if len(addr) != net.IPv6len {
 		return nil, fmt.Errorf("address must be ipv6")
 	}
@@ -74,14 +75,14 @@ func NewStackFdbased(ctx context.Context, addr net.IP, mtu uint16) (NetStack, er
 		tcpip.ProtocolAddress{
 			Protocol: ipv6.ProtocolNumber,
 			AddressWithPrefix: tcpip.AddressWithPrefix{
-				Address:   tcpip.AddrFromSlice(addr),
+				Address:   tcpip.AddrFromSlice([]byte(addr)),
 				PrefixLen: 128,
 			},
 		},
 		stack.AddressProperties{},
 	)
 	localNet := tcpip.AddressWithPrefix{
-		Address:   tcpip.AddrFromSlice(addr),
+		Address:   tcpip.AddrFromSlice([]byte(addr)),
 		PrefixLen: len(addr) * 8,
 	}
 	ns.stack.AddRoute(tcpip.Route{
@@ -89,7 +90,7 @@ func NewStackFdbased(ctx context.Context, addr net.IP, mtu uint16) (NetStack, er
 		NIC:         1,
 	})
 	defaultNet := tcpip.AddressWithPrefix{
-		Address:   tcpip.AddrFromSlice(addr),
+		Address:   tcpip.AddrFromSlice([]byte(addr)),
 		PrefixLen: 0,
 	}
 	ns.stack.AddRoute(tcpip.Route{
@@ -140,23 +141,23 @@ func (ns *netStackFdbased) UnsubscribePackets(pktCh <-chan []byte) {
 	ns.packetBroker.Unsubscribe(pktCh)
 }
 
-func (ns *netStackFdbased) DialTCP(addr net.IP, port uint16) (net.Conn, error) {
+func (ns *netStackFdbased) DialTCP(addr proto.IP, port uint16) (net.Conn, error) {
 	return gonet.DialTCP(
 		ns.stack,
 		tcpip.FullAddress{
 			NIC:  1,
-			Addr: tcpip.AddrFromSlice(addr),
+			Addr: tcpip.AddrFromSlice([]byte(addr)),
 			Port: port,
 		},
 		ipv6.ProtocolNumber)
 }
 
-func (ns *netStackFdbased) DialContextTCP(ctx context.Context, addr net.IP, port uint16) (net.Conn, error) {
+func (ns *netStackFdbased) DialContextTCP(ctx context.Context, addr proto.IP, port uint16) (net.Conn, error) {
 	return gonet.DialContextTCP(ctx,
 		ns.stack,
 		tcpip.FullAddress{
 			NIC:  1,
-			Addr: tcpip.AddrFromSlice(addr),
+			Addr: tcpip.AddrFromSlice([]byte(addr)),
 			Port: port,
 		},
 		ipv6.ProtocolNumber)
@@ -167,26 +168,26 @@ func (ns *netStackFdbased) ListenTCP(port uint16) (net.Listener, error) {
 		ns.stack,
 		tcpip.FullAddress{
 			NIC:  1,
-			Addr: tcpip.AddrFromSlice(ns.addr),
+			Addr: tcpip.AddrFromSlice([]byte(ns.addr)),
 			Port: port,
 		},
 		ipv6.ProtocolNumber)
 }
 
-func (ns *netStackFdbased) DialUDP(lport uint16, raddr net.IP, rport uint16) (UDPConn, error) {
+func (ns *netStackFdbased) DialUDP(lport uint16, raddr proto.IP, rport uint16) (UDPConn, error) {
 	var lfaddr *tcpip.FullAddress
 	if lport != 0 {
 		lfaddr = &tcpip.FullAddress{
 			NIC:  1,
-			Addr: tcpip.AddrFromSlice(ns.addr),
+			Addr: tcpip.AddrFromSlice([]byte(ns.addr)),
 			Port: lport,
 		}
 	}
 	var rfaddr *tcpip.FullAddress
-	if raddr != nil {
+	if raddr != "" {
 		rfaddr = &tcpip.FullAddress{
 			NIC:  1,
-			Addr: tcpip.AddrFromSlice(raddr),
+			Addr: tcpip.AddrFromSlice([]byte(raddr)),
 			Port: rport,
 		}
 	}

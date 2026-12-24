@@ -4,38 +4,26 @@ package tun
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/chanreader"
 	"github.com/songgao/water"
-	"net"
 )
 
 type Link struct {
-	chanreader.Publisher
+	publisher *chanreader.Publisher
 }
 
-func SetupLink(deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16, opts ...func()) (*water.Interface, error) {
-	return nil, fmt.Errorf("not implemented")
+func SetupLink(deviceName string, tunAddr proto.IP, subnet proto.Subnet, mtu uint16, linkOpts Options) (*water.Interface, error) {
+	return nil, errors.ErrUnsupported
 }
 
-func New(ctx context.Context, deviceName string, tunAddr net.IP, subnet *net.IPNet, mtu uint16) (*Link, error) {
-	return nil, fmt.Errorf("not implemented")
-}
-
-func WithUidGid(uid uint, gid uint) func() {
-	return nil
-}
-
-func WithPersist() func() {
-	return nil
-}
-
-func WithCheck() func() {
-	return nil
+func New(ctx context.Context, deviceName string, tunAddr proto.IP, subnet proto.Subnet, mtu uint16) (*Link, error) {
+	return nil, errors.ErrUnsupported
 }
 
 func (l *Link) SendPacket(packet []byte) error {
-	return fmt.Errorf("not implemented")
+	return errors.ErrUnsupported
 }
 
 func (l *Link) MTU() uint16 {

@@ -38,7 +38,7 @@ func (m *Manager) forwardStream(e *endpoint, c net.Conn) {
 func openStream(t *transport, addr proto.IP, label string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(t.ctx, dialTimeout)
 	defer cancel()
-	c, err := t.DialContextTCP(ctx, net.IP(addr), proxyPort)
+	c, err := t.DialContextTCP(ctx, addr, proxyPort)
 	if err != nil {
 		return nil, err
 	}

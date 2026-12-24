@@ -13,7 +13,7 @@ import (
 // if it returns anything, always returns the entire message that was provided (on another node) to
 // WriteMessage, not just a fragment of it.
 type BackendConnection interface {
-	MTU() int
+	MTU() uint16
 	WriteMessage([]byte) error
 	ReadMessage() ([]byte, error)
 	Close() error

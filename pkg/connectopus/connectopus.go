@@ -30,10 +30,10 @@ import (
 	"time"
 )
 
-func SignConfig(keyFile, keyText string, cfg config.Config, updateTime bool) ([]byte, []byte, error) {
+func SignConfig(keyFile, keyText string, cfg config.Config, updateTime bool) (proto.SignedConfig, error) {
 	a, err := ssh_jwt.GetSSHAgent(keyFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error initializing SSH agent: %w", err)
+		return proto.SignedConfig{}, fmt.Errorf("error initializing SSH agent: %w", err)
 	}
 	defer func() {
 		_ = a.Close()
@@ -41,13 +41,13 @@ func SignConfig(keyFile, keyText string, cfg config.Config, updateTime bool) ([]
 	var keys []*agent.Key
 	keys, err = ssh_jwt.GetMatchingKeys(a, keyText)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error listing SSH keys: %w", err)
+		return proto.SignedConfig{}, fmt.Errorf("error listing SSH keys: %w", err)
 	}
 	if len(keys) == 0 {
-		return nil, nil, cpctl.ErrNoSSHKeys
+		return proto.SignedConfig{}, cpctl.ErrNoSSHKeys
 	}
 	if len(keys) > 1 {
-		return nil, nil, cpctl.ErrMultipleSSHKeys
+		return proto.SignedConfig{}, cpctl.ErrMultipleSSHKeys
 	}
 	key := proto.MarshalablePublicKey{
 		PublicKey: keys[0],
@@ -59,19 +59,19 @@ func SignConfig(keyFile, keyText string, cfg config.Config, updateTime bool) ([]
 	var cfgData []byte
 	cfgData, err = cfg.Marshal()
 	if err != nil {
-		return nil, nil, fmt.Errorf("error marshaling config: %w", err)
+		return proto.SignedConfig{}, fmt.Errorf("error marshaling config: %w", err)
 	}
 	var sig string
 	sig, err = ssh_jwt.SignSSH(string(cfgData), "connectopus", key.String(), a)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error signing config data: %w", err)
+		return proto.SignedConfig{}, fmt.Errorf("error signing config data: %w", err)
 	}
-	return cfgData, []byte(sig), nil
+	return proto.SignedConfig{YAML: cfgData, Signature: []byte(sig)}, nil
 }
 
-func ParseAndCheckConfig(cfgData, signature []byte, authKeys []proto.MarshalablePublicKey) (*config.Config, error) {
+func ParseAndCheckConfig(signed proto.SignedConfig, authKeys []proto.MarshalablePublicKey) (*config.Config, error) {
 	cfg := config.Config{}
-	err := cfg.Unmarshal(cfgData)
+	err := cfg.Unmarshal(signed.YAML)
 	if err != nil {
 		return nil, fmt.Errorf("error parsing config file: %w", err)
 	}
@@ -79,7 +79,7 @@ func ParseAndCheckConfig(cfgData, signature []byte, authKeys []proto.Marshalable
 		authKeys = cfg.Global.AuthorizedKeys
 	}
 	for _, authKey := range authKeys {
-		err = ssh_jwt.VerifySSHSignature(string(cfgData), string(signature), "connectopus", authKey.String())
+		err = ssh_jwt.VerifySSHSignature(string(signed.YAML), string(signed.Signature), "connectopus", authKey.String())
 		if err == nil {
 			return &cfg, nil
 		}
@@ -88,12 +88,13 @@ func ParseAndCheckConfig(cfgData, signature []byte, authKeys []proto.Marshalable
 }
 
 type Node struct {
-	*reconciler.RunningItem
+	ri *reconciler.RunningItem
 }
 
 type nodeConfig struct {
+	signed proto.SignedConfig
 	*config.Config
-	identity string
+	nodeName string
 	datadir  string
 }
 
@@ -110,7 +111,7 @@ func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance
 		Config:   nc,
 		TypeName: "node",
 		Equal: func(old, cur nodeConfig) bool {
-			if old.identity != cur.identity {
+			if old.nodeName != cur.nodeName {
 				return false
 			}
 			oldG := old.Global
@@ -120,24 +121,24 @@ func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance
 			if !reflect.DeepEqual(oldG, curG) {
 				return false
 			}
-			oldNode, oldOK := old.Nodes[old.identity]
-			curNode, curOK := cur.Nodes[cur.identity]
+			oldNode, oldOK := old.Nodes[old.nodeName]
+			curNode, curOK := cur.Nodes[cur.nodeName]
 			if !oldOK || !curOK {
 				return false
 			}
-			return oldNode.Address.String() == curNode.Address.String()
+			return oldNode.IP == curNode.IP
 		},
 		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (*nodeInstance, error) {
 			return startNode(nc, ctx, ri, done)
 		},
 		ChildrenFn: func(nc nodeConfig) map[string]reconciler.ConfigItem {
-			node, ok := nc.Nodes[nc.identity]
+			node, ok := nc.Nodes[nc.nodeName]
 			if !ok {
 				return nil
 			}
 			children := map[string]reconciler.ConfigItem{
-				"cpctl": cpctlComponent(node.Cpctl),
-				"dns":   dnsComponent(node.Dns),
+				"cpctl": cpctlComponent(node.CPCTL),
+				"dns":   dnsComponent(node.DNS),
 			}
 			for k, v := range node.Backends {
 				children[k] = backendComponent(v)
@@ -151,35 +152,37 @@ func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance
 			for _, v := range node.Proxies {
 				children["proxy/"+v.Role+"/"+v.Label] = proxyComponent(v)
 			}
-			for k, v := range node.TunDevs {
-				children[k] = tunDevComponent(v)
+			for k, v := range node.Tunnels {
+				children[k] = tunnelComponent(v)
 			}
 			return children
 		},
 	}
 }
 
-func LoadConfig(datadir string) (*config.Config, error) {
+func loadConfig(datadir string) (nodeConfig, error) {
 	data, err := os.ReadFile(path.Join(datadir, "config.yml"))
 	if err != nil {
-		return nil, fmt.Errorf("error loading config file: %w", err)
+		return nodeConfig{}, fmt.Errorf("error loading config file: %w", err)
 	}
-
-	var sig []byte
-	sig, err = os.ReadFile(path.Join(datadir, "config.sig"))
+	sig, err := os.ReadFile(path.Join(datadir, "config.sig"))
 	if err != nil {
-		return nil, fmt.Errorf("error reading signature file: %w", err)
+		return nodeConfig{}, fmt.Errorf("error reading signature file: %w", err)
 	}
-
-	return ParseAndCheckConfig(data, sig, nil)
+	signed := proto.SignedConfig{YAML: data, Signature: sig}
+	cfg, err := ParseAndCheckConfig(signed, nil)
+	if err != nil {
+		return nodeConfig{}, err
+	}
+	return nodeConfig{Config: cfg, signed: signed, datadir: datadir}, nil
 }
 
-func RunNode(ctx context.Context, datadir string, identity string) (*Node, error) {
-	if identity == "" {
-		return nil, fmt.Errorf("must provide an identity")
+func RunNode(ctx context.Context, datadir string, nodeName string) (*Node, error) {
+	if nodeName == "" {
+		return nil, fmt.Errorf("must provide a node name")
 	}
 	if datadir == "" {
-		datadirs, err := config.FindDataDirs(identity)
+		datadirs, err := config.FindDataDirs(nodeName)
 		if err != nil {
 			return nil, fmt.Errorf("error finding data dir: %w", err)
 		}
@@ -188,29 +191,19 @@ func RunNode(ctx context.Context, datadir string, identity string) (*Node, error
 		}
 		datadir = datadirs[0]
 	}
-	cfg, err := LoadConfig(datadir)
+	cfg, err := loadConfig(datadir)
 	if err != nil {
 		return nil, fmt.Errorf("error loading config: %w", err)
 	}
-	ri := reconciler.NewRootRunningItem(ctx, identity)
-	ri.Reconcile(nodeComponent(nodeConfig{
-		Config:   cfg,
-		identity: identity,
-		datadir:  datadir,
-	}))
-	return &Node{RunningItem: ri}, ri.Status()
+	ri := reconciler.NewRootRunningItem(ctx, nodeName)
+	cfg.nodeName = nodeName
+	ri.Reconcile(nodeComponent(cfg))
+	return &Node{ri: ri}, ri.Status()
 }
 
-func (n *Node) ParseAndCheckConfig(cfgData []byte, signature []byte) (*config.Config, error) {
-	nodeCfg, ok := getNodeConfig(n.Config())
-	if !ok {
-		return nil, fmt.Errorf("running instance config is wrong type")
-	}
-	return ParseAndCheckConfig(cfgData, signature, nodeCfg.Global.AuthorizedKeys)
-}
-
-func (n *Node) ReconcileNode(_ []byte, _ []byte, cfg *config.Config) error {
-	nodeCfg, ok := getNodeConfig(n.Config())
+func (n *Node) Status() error { return n.ri.Status() }
+func (n *Node) reconcile(signed proto.SignedConfig, cfg *config.Config) error {
+	nodeCfg, ok := getNodeConfig(n.ri.Config())
 	if !ok {
 		return fmt.Errorf("running instance config is wrong type")
 	}
@@ -218,35 +211,36 @@ func (n *Node) ReconcileNode(_ []byte, _ []byte, cfg *config.Config) error {
 		return err
 	}
 	nodeCfg.Config = cfg
-	n.Reconcile(nodeComponent(nodeCfg))
+	nodeCfg.signed = signed
+	n.ri.Reconcile(nodeComponent(nodeCfg))
 	return n.Status()
 }
 
 type nodeInstance struct {
 	proxies  *proxies.Manager
 	cfg      *config.Config
-	identity string
+	nodeName string
 	node     *config.Node
-	n        proto.Netopus
+	n        *netopus.Node
 	nsreg    *netns.Registry
 	ri       *reconciler.RunningItem
 	datadir  string
 }
 
-func (ni *nodeInstance) NewConfig(config []byte, signature []byte) error {
-	cfg, err := ParseAndCheckConfig(config, signature, ni.cfg.Global.AuthorizedKeys)
+func (ni *nodeInstance) NewConfig(signed proto.SignedConfig) error {
+	cfg, err := ParseAndCheckConfig(signed, ni.cfg.Global.AuthorizedKeys)
 	if err != nil {
 		return err
 	}
-	err = os.WriteFile(path.Join(ni.datadir, "config.yml"), config, 0600)
+	err = os.WriteFile(path.Join(ni.datadir, "config.yml"), signed.YAML, 0600)
 	if err != nil {
 		return fmt.Errorf("error writing config.yml: %w", err)
 	}
-	err = os.WriteFile(path.Join(ni.datadir, "config.sig"), signature, 0600)
+	err = os.WriteFile(path.Join(ni.datadir, "config.sig"), signed.Signature, 0600)
 	if err != nil {
 		return fmt.Errorf("error writing config.sig: %w", err)
 	}
-	ni.n.UpdateConfig(config, signature, cfg.Global.LastUpdated)
+	ni.n.UpdateConfig(proto.ConfigUpdate{SignedConfig: signed, Version: cfg.Global.LastUpdated})
 	go func() {
 		ctx, cancel := context.WithTimeout(ni.ri.Context(), 30*time.Second)
 		defer cancel()
@@ -255,7 +249,7 @@ func (ni *nodeInstance) NewConfig(config []byte, signature []byte) error {
 			log.Errorf("timeout: configuration did not converge")
 			// no return - we'll try to reconcile anyway since we have a valid command from the user
 		}
-		err = (&Node{RunningItem: ni.ri}).ReconcileNode(config, signature, cfg)
+		err = (&Node{ri: ni.ri}).reconcile(signed, cfg)
 		if err != nil {
 			log.Errorf("error applying new configuration: %s", err)
 		}
@@ -272,39 +266,31 @@ func parentNodeInstance(ri *reconciler.RunningItem) (*nodeInstance, error) {
 }
 
 func startNode(nc nodeConfig, ctx context.Context, ri *reconciler.RunningItem, done func()) (*nodeInstance, error) {
-	node, ok := nc.Nodes[nc.identity]
+	node, ok := nc.Nodes[nc.nodeName]
 	if !ok {
-		return nil, fmt.Errorf("invalid identity for config")
+		return nil, fmt.Errorf("invalid node name for config")
 	}
 	inst := &nodeInstance{
 		cfg:      nc.Config,
-		identity: nc.identity,
+		nodeName: nc.nodeName,
 		node:     &node,
 		nsreg:    &netns.Registry{},
 		ri:       ri,
 		datadir:  nc.datadir,
 	}
-	cfgData, err := os.ReadFile(path.Join(nc.datadir, "config.yml"))
-	if err != nil {
-		return nil, fmt.Errorf("error loading config.yml: %w", err)
-	}
-	var sigData []byte
-	sigData, err = os.ReadFile(path.Join(nc.datadir, "config.sig"))
-	if err != nil {
-		return nil, fmt.Errorf("error loading config.sig: %w", err)
-	}
-	inst.n, err = netopus.New(ctx, node.Address, nc.identity, netopus.WithMTU(netopus.LeastMTU(node, 1500)),
-		netopus.WithNewConfigFunc(func(config []byte, signature []byte) {
-			err := inst.NewConfig(config, signature)
+	var err error
+	inst.n, err = netopus.New(ctx, node.IP, nc.nodeName, netopus.Options{MTU: netopus.LeastMTU(node, 1500),
+		OnConfig: func(signed proto.SignedConfig) {
+			err := inst.NewConfig(signed)
 			if err != nil {
 				log.Warnf("error updating configuration: %s", err)
 				return
 			}
-		}))
+		}})
 	if err != nil {
 		return nil, err
 	}
-	inst.n.UpdateConfig(cfgData, sigData, nc.Global.LastUpdated)
+	inst.n.UpdateConfig(proto.ConfigUpdate{SignedConfig: nc.signed, Version: nc.Global.LastUpdated})
 	inst.proxies = proxies.New(ctx, inst.n, func() *config.Config {
 		cfg, ok := getNodeConfig(ri.Config())
 		if !ok {
@@ -320,17 +306,17 @@ func startNode(nc nodeConfig, ctx context.Context, ri *reconciler.RunningItem, d
 	return inst, nil
 }
 
-func cpctlComponent(c config.Cpctl) reconciler.Component[config.Cpctl, any] {
-	return reconciler.Component[config.Cpctl, any]{
+func cpctlComponent(c config.CPCTL) reconciler.Component[config.CPCTL, any] {
+	return reconciler.Component[config.CPCTL, any]{
 		Config:   c,
 		TypeName: "cpctl",
 		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-			return startCpctl(c, ctx, ri, done)
+			return startCPCTL(c, ctx, ri, done)
 		},
 	}
 }
 
-func startCpctl(c config.Cpctl, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+func startCPCTL(c config.CPCTL, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
 	parentInst, err := parentNodeInstance(ri)
 	if err != nil {
 		return nil, err
@@ -343,15 +329,16 @@ func startCpctl(c config.Cpctl, ctx context.Context, ri *reconciler.RunningItem,
 		}
 	}
 	csrv := cpctl.Server{
+		OOBNode: parentInst.n,
 		Resolver: cpctl.Resolver{
-			GetConfig: func() *config.Config {
+			GetConfig: func() (*config.Config, proto.SignedConfig) {
 				ncfg, ncOK := getNodeConfig(parentInst.ri.Config())
 				if !ncOK {
-					return nil
+					return nil, proto.SignedConfig{}
 				}
-				return ncfg.Config
+				return ncfg.Config, ncfg.signed
 			},
-			GetNetopus:          func() proto.Netopus { return parentInst.n },
+			GetStatus:           parentInst.n.Status,
 			GetProxyStatus:      parentInst.proxies.Status,
 			GetNsReg:            func() *netns.Registry { return parentInst.nsreg },
 			GetReconcilerStatus: func() error { return parentInst.ri.Status() },
@@ -377,7 +364,7 @@ func startCpctl(c config.Cpctl, ctx context.Context, ri *reconciler.RunningItem,
 		}
 	}
 	if !c.NoSocket {
-		socketFile, err := config.ExpandFilename(parentInst.identity, c.SocketFile)
+		socketFile, err := config.ExpandFilename(parentInst.nodeName, c.SocketFile)
 		if err != nil {
 			return nil, fmt.Errorf("error expanding socket filename: %w", err)
 		}
@@ -419,17 +406,17 @@ func startCpctl(c config.Cpctl, ctx context.Context, ri *reconciler.RunningItem,
 	return nil, nil
 }
 
-func dnsComponent(d config.Dns) reconciler.Component[config.Dns, any] {
-	return reconciler.Component[config.Dns, any]{
+func dnsComponent(d config.DNS) reconciler.Component[config.DNS, any] {
+	return reconciler.Component[config.DNS, any]{
 		Config:   d,
 		TypeName: "dns",
 		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-			return startDns(d, ctx, ri, done)
+			return startDNS(d, ctx, ri, done)
 		},
 	}
 }
 
-func startDns(d config.Dns, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+func startDNS(d config.DNS, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
 	parentInst, err := parentNodeInstance(ri)
 	if err != nil {
 		return nil, err
@@ -442,7 +429,7 @@ func startDns(d config.Dns, ctx context.Context, ri *reconciler.RunningItem, don
 		return nil, nil
 	}
 
-	pc, err := parentInst.n.DialUDP(53, nil, 0)
+	pc, err := parentInst.n.DialUDP(53, "", 0)
 	if err != nil {
 		return nil, fmt.Errorf("udp listener error: %w", err)
 	}
@@ -458,8 +445,8 @@ func startDns(d config.Dns, ctx context.Context, ri *reconciler.RunningItem, don
 		Domain:     parentInst.cfg.Global.Domain,
 		PacketConn: pc,
 		Listener:   li,
-		LookupName: parentInst.n.LookupName,
 		LookupIP:   parentInst.n.LookupIP,
+		LookupName: parentInst.n.LookupName,
 	}
 
 	err = srv.Run(ctx)
@@ -494,8 +481,8 @@ func startBackend(b config.Params, ctx context.Context, ri *reconciler.RunningIt
 	if err != nil {
 		return nil, err
 	}
-	backendType := b.GetString("type", "")
-	backendCost, err := b.GetFloat32("cost", 0)
+	backendType := b.StringOrDefault("type", "")
+	backendCost, err := b.Float32OrDefault("cost", 0)
 	if err != nil {
 		return nil, fmt.Errorf("backend configuration error: %w", err)
 	}
@@ -554,34 +541,34 @@ func startProxy(s config.Proxy, ctx context.Context, ri *reconciler.RunningItem,
 	return parentInst.proxies, parentInst.proxies.Start(ctx, s, done, ri.SetFailed)
 }
 
-func tunDevComponent(t config.TunDev) reconciler.Component[config.TunDev, any] {
-	return reconciler.Component[config.TunDev, any]{
+func tunnelComponent(t config.Tunnel) reconciler.Component[config.Tunnel, any] {
+	return reconciler.Component[config.Tunnel, any]{
 		Config:   t,
 		TypeName: "tundev",
 		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-			return startTunDev(t, ctx, ri, done)
+			return startTunnel(t, ctx, ri, done)
 		},
 	}
 }
 
-func startTunDev(t config.TunDev, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
+func startTunnel(t config.Tunnel, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
 	parentInst, err := parentNodeInstance(ri)
 	if err != nil {
 		return nil, err
 	}
-	tunLink, err := tun.New(ctx, t.DeviceName, net.IP(t.Address), parentInst.cfg.Global.Subnet.AsIPNet(), parentInst.n.MTU())
+	tunLink, err := tun.New(ctx, t.DeviceName, t.IP, parentInst.cfg.Global.Subnet, parentInst.n.MTU())
 	if err != nil {
 		return nil, fmt.Errorf("error initializing tunnel: %w", err)
 	}
 	tunCh := tunLink.SubscribePackets()
-	parentInst.n.AddExternalRoute(ri.Name(), proto.NewHostOnlySubnet(t.Address), defaultCost(t.Cost), tunLink.SendPacket)
-	parentInst.n.AddExternalName(ri.Name(), t.Address)
+	parentInst.n.AddExternalRoute(proto.ExternalRoute{Name: ri.Name(), Subnet: proto.NewHostOnlySubnet(t.IP), Cost: defaultCost(t.Cost), SendPacket: tunLink.SendPacket})
+	parentInst.n.AddExternalName(ri.Name(), t.IP)
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
-				parentInst.n.DelExternalName(ri.Name())
-				parentInst.n.DelExternalRoute(ri.Name())
+				parentInst.n.RemoveExternalName(ri.Name())
+				parentInst.n.RemoveExternalRoute(ri.Name())
 				done()
 				return
 			case packet := <-tunCh:
@@ -602,7 +589,7 @@ func namespaceComponent(nc config.Namespace) reconciler.Component[config.Namespa
 		Config:   nc,
 		TypeName: "namespace",
 		Equal: func(old, cur config.Namespace) bool {
-			return old.Address == cur.Address && old.Cost == cur.Cost
+			return old.IP == cur.IP && old.Cost == cur.Cost
 		},
 		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (*namespaceInstance, error) {
 			return startNamespace(nc, ctx, ri, done)
@@ -624,22 +611,22 @@ func startNamespace(nc config.Namespace, ctx context.Context, ri *reconciler.Run
 	if err != nil {
 		return nil, err
 	}
-	ns, err := netns.New(ctx, net.IP(nc.Address), parentInst.cfg.Global.Domain, parentInst.n.Addr().String(), netns.WithMTU(parentInst.n.MTU()))
+	ns, err := netns.New(ctx, nc.IP, parentInst.cfg.Global.Domain, parentInst.n.IP().String(), netns.Options{MTU: parentInst.n.MTU()})
 	if err != nil {
 		return nil, fmt.Errorf("error initializing namespace: %w", err)
 	}
 	nsCh := ns.SubscribePackets()
-	parentInst.n.AddExternalRoute(ri.Name(), proto.NewHostOnlySubnet(nc.Address), defaultCost(nc.Cost), ns.SendPacket)
-	parentInst.n.AddExternalName(ri.Name(), nc.Address)
+	parentInst.n.AddExternalRoute(proto.ExternalRoute{Name: ri.Name(), Subnet: proto.NewHostOnlySubnet(nc.IP), Cost: defaultCost(nc.Cost), SendPacket: ns.SendPacket})
+	parentInst.n.AddExternalName(ri.Name(), nc.IP)
 	parentInst.nsreg.Add(ri.Name(), ns.PID())
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				ns.UnsubscribePackets(nsCh)
-				parentInst.nsreg.Del(ri.Name())
-				parentInst.n.DelExternalName(ri.Name())
-				parentInst.n.DelExternalRoute(ri.Name())
+				parentInst.nsreg.Remove(ri.Name())
+				parentInst.n.RemoveExternalName(ri.Name())
+				parentInst.n.RemoveExternalRoute(ri.Name())
 				done()
 				return
 			case packet := <-nsCh:

@@ -77,12 +77,12 @@ type ComplexityRoot struct {
 	}
 
 	StatusNode struct {
-		Addr  func(childComplexity int) int
-		Conns func(childComplexity int) int
-		Name  func(childComplexity int) int
+		Addr        func(childComplexity int) int
+		Connections func(childComplexity int) int
+		Name        func(childComplexity int) int
 	}
 
-	StatusNodeConn struct {
+	StatusNodeConnection struct {
 		Cost   func(childComplexity int) int
 		Subnet func(childComplexity int) int
 	}
@@ -273,12 +273,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.StatusNode.Addr(childComplexity), true
-	case "StatusNode.conns":
-		if e.ComplexityRoot.StatusNode.Conns == nil {
+	case "StatusNode.connections":
+		if e.ComplexityRoot.StatusNode.Connections == nil {
 			break
 		}
 
-		return e.ComplexityRoot.StatusNode.Conns(childComplexity), true
+		return e.ComplexityRoot.StatusNode.Connections(childComplexity), true
 	case "StatusNode.name":
 		if e.ComplexityRoot.StatusNode.Name == nil {
 			break
@@ -286,18 +286,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.StatusNode.Name(childComplexity), true
 
-	case "StatusNodeConn.cost":
-		if e.ComplexityRoot.StatusNodeConn.Cost == nil {
+	case "StatusNodeConnection.cost":
+		if e.ComplexityRoot.StatusNodeConnection.Cost == nil {
 			break
 		}
 
-		return e.ComplexityRoot.StatusNodeConn.Cost(childComplexity), true
-	case "StatusNodeConn.subnet":
-		if e.ComplexityRoot.StatusNodeConn.Subnet == nil {
+		return e.ComplexityRoot.StatusNodeConnection.Cost(childComplexity), true
+	case "StatusNodeConnection.subnet":
+		if e.ComplexityRoot.StatusNodeConnection.Subnet == nil {
 			break
 		}
 
-		return e.ComplexityRoot.StatusNodeConn.Subnet(childComplexity), true
+		return e.ComplexityRoot.StatusNodeConnection.Subnet(childComplexity), true
 
 	case "StatusProxy.active":
 		if e.ComplexityRoot.StatusProxy.Active == nil {
@@ -533,20 +533,20 @@ func (ec *executionContext) childFields_StatusNode(ctx context.Context, field gr
 		return ec.fieldContext_StatusNode_name(ctx, field)
 	case "addr":
 		return ec.fieldContext_StatusNode_addr(ctx, field)
-	case "conns":
-		return ec.fieldContext_StatusNode_conns(ctx, field)
+	case "connections":
+		return ec.fieldContext_StatusNode_connections(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type StatusNode", field.Name)
 }
 
-func (ec *executionContext) childFields_StatusNodeConn(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+func (ec *executionContext) childFields_StatusNodeConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "subnet":
-		return ec.fieldContext_StatusNodeConn_subnet(ctx, field)
+		return ec.fieldContext_StatusNodeConnection_subnet(ctx, field)
 	case "cost":
-		return ec.fieldContext_StatusNodeConn_cost(ctx, field)
+		return ec.fieldContext_StatusNodeConnection_cost(ctx, field)
 	}
-	return nil, fmt.Errorf("no field named %q was found under type StatusNodeConn", field.Name)
+	return nil, fmt.Errorf("no field named %q was found under type StatusNodeConnection", field.Name)
 }
 
 func (ec *executionContext) childFields_StatusProxy(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -1468,45 +1468,45 @@ func (ec *executionContext) fieldContext_StatusNode_addr(_ context.Context, fiel
 	return graphql.NewScalarFieldContext("StatusNode", field, false, false, "String")
 }
 
-func (ec *executionContext) _StatusNode_conns(ctx context.Context, field graphql.CollectedField, obj *StatusNode) (ret graphql.Marshaler) {
+func (ec *executionContext) _StatusNode_connections(ctx context.Context, field graphql.CollectedField, obj *StatusNode) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_StatusNode_conns(ctx, field)
+			return ec.fieldContext_StatusNode_connections(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.Conns, nil
+			return obj.Connections, nil
 		},
 		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v []*StatusNodeConn) graphql.Marshaler {
-			return ec.marshalNStatusNodeConn2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConnᚄ(ctx, selections, v)
+		func(ctx context.Context, selections ast.SelectionSet, v []*StatusNodeConnection) graphql.Marshaler {
+			return ec.marshalNStatusNodeConnection2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConnectionᚄ(ctx, selections, v)
 		},
 		true,
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_StatusNode_conns(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_StatusNode_connections(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "StatusNode",
 		Field:      field,
 		IsMethod:   false,
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.childFields_StatusNodeConn(ctx, field)
+			return ec.childFields_StatusNodeConnection(ctx, field)
 		},
 	}
 	return fc, nil
 }
 
-func (ec *executionContext) _StatusNodeConn_subnet(ctx context.Context, field graphql.CollectedField, obj *StatusNodeConn) (ret graphql.Marshaler) {
+func (ec *executionContext) _StatusNodeConnection_subnet(ctx context.Context, field graphql.CollectedField, obj *StatusNodeConnection) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_StatusNodeConn_subnet(ctx, field)
+			return ec.fieldContext_StatusNodeConnection_subnet(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
 			return obj.Subnet, nil
@@ -1519,17 +1519,17 @@ func (ec *executionContext) _StatusNodeConn_subnet(ctx context.Context, field gr
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_StatusNodeConn_subnet(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("StatusNodeConn", field, false, false, "String")
+func (ec *executionContext) fieldContext_StatusNodeConnection_subnet(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusNodeConnection", field, false, false, "String")
 }
 
-func (ec *executionContext) _StatusNodeConn_cost(ctx context.Context, field graphql.CollectedField, obj *StatusNodeConn) (ret graphql.Marshaler) {
+func (ec *executionContext) _StatusNodeConnection_cost(ctx context.Context, field graphql.CollectedField, obj *StatusNodeConnection) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_StatusNodeConn_cost(ctx, field)
+			return ec.fieldContext_StatusNodeConnection_cost(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
 			return obj.Cost, nil
@@ -1542,8 +1542,8 @@ func (ec *executionContext) _StatusNodeConn_cost(ctx context.Context, field grap
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_StatusNodeConn_cost(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("StatusNodeConn", field, false, false, "Float")
+func (ec *executionContext) fieldContext_StatusNodeConnection_cost(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("StatusNodeConnection", field, false, false, "Float")
 }
 
 func (ec *executionContext) _StatusProxy_label(ctx context.Context, field graphql.CollectedField, obj *StatusProxy) (ret graphql.Marshaler) {
@@ -3295,8 +3295,8 @@ func (ec *executionContext) _StatusNode(ctx context.Context, sel ast.SelectionSe
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
-		case "conns":
-			out.Values[i] = ec._StatusNode_conns(ctx, field, obj)
+		case "connections":
+			out.Values[i] = ec._StatusNode_connections(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -3317,24 +3317,24 @@ func (ec *executionContext) _StatusNode(ctx context.Context, sel ast.SelectionSe
 	return out
 }
 
-var statusNodeConnImplementors = []string{"StatusNodeConn"}
+var statusNodeConnectionImplementors = []string{"StatusNodeConnection"}
 
-func (ec *executionContext) _StatusNodeConn(ctx context.Context, sel ast.SelectionSet, obj *StatusNodeConn) graphql.Marshaler {
-	fields := graphql.CollectFields(ec.OperationContext, sel, statusNodeConnImplementors)
+func (ec *executionContext) _StatusNodeConnection(ctx context.Context, sel ast.SelectionSet, obj *StatusNodeConnection) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, statusNodeConnectionImplementors)
 
 	out := graphql.NewFieldSet(fields)
 	deferred := graphql.NewDeferredGroup(ctx)
 	for i, field := range fields {
 		switch field.Name {
 		case "__typename":
-			out.Values[i] = graphql.MarshalString("StatusNodeConn")
+			out.Values[i] = graphql.MarshalString("StatusNodeConnection")
 		case "subnet":
-			out.Values[i] = ec._StatusNodeConn_subnet(ctx, field, obj)
+			out.Values[i] = ec._StatusNodeConnection_subnet(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
 		case "cost":
-			out.Values[i] = ec._StatusNodeConn_cost(ctx, field, obj)
+			out.Values[i] = ec._StatusNodeConnection_cost(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -3964,11 +3964,11 @@ func (ec *executionContext) marshalNStatusNode2ᚖgithubᚗcomᚋghjmᚋconnecto
 	return ec._StatusNode(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNStatusNodeConn2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConnᚄ(ctx context.Context, sel ast.SelectionSet, v []*StatusNodeConn) graphql.Marshaler {
+func (ec *executionContext) marshalNStatusNodeConnection2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConnectionᚄ(ctx context.Context, sel ast.SelectionSet, v []*StatusNodeConnection) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNStatusNodeConn2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConn(ctx, sel, v[i])
+		return ec.marshalNStatusNodeConnection2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConnection(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -3980,12 +3980,12 @@ func (ec *executionContext) marshalNStatusNodeConn2ᚕᚖgithubᚗcomᚋghjmᚋc
 	return ret
 }
 
-func (ec *executionContext) marshalNStatusNodeConn2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConn(ctx context.Context, sel ast.SelectionSet, v *StatusNodeConn) graphql.Marshaler {
+func (ec *executionContext) marshalNStatusNodeConnection2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusNodeConnection(ctx context.Context, sel ast.SelectionSet, v *StatusNodeConnection) graphql.Marshaler {
 	if v == nil {
-		graphql.AddInvalidNullError(ctx, "StatusNodeConn!")
+		graphql.AddInvalidNullError(ctx, "StatusNodeConnection!")
 		return graphql.Null
 	}
-	return ec._StatusNodeConn(ctx, sel, v)
+	return ec._StatusNodeConnection(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalNStatusProxy2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐStatusProxyᚄ(ctx context.Context, sel ast.SelectionSet, v []*StatusProxy) graphql.Marshaler {

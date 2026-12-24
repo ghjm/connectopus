@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/ghjm/connectopus/pkg/backends"
 	"github.com/ghjm/connectopus/pkg/config"
+	"github.com/ghjm/connectopus/pkg/proto"
 	log "github.com/sirupsen/logrus"
 	"io"
 	"net"
@@ -23,7 +24,7 @@ type tcpBackend struct {
 
 const MTU = 1500
 
-func (b *tcpBackend) MTU() int {
+func (b *tcpBackend) MTU() uint16 {
 	return MTU
 }
 
@@ -80,7 +81,7 @@ func (b *tcpBackend) IsServer() bool {
 }
 
 type Dialer struct {
-	DestAddr net.IP
+	DestAddr proto.IP
 	DestPort uint16
 	Cost     float32
 	TLS      *tls.Config
@@ -112,17 +113,21 @@ func (d *Dialer) Run(ctx context.Context, pr backends.ProtocolRunner) error {
 
 // RunDialerFromConfig runs a dialer from settings in a config.Params
 func RunDialerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost float32, params config.Params) error {
-	ip, port, err := params.GetHostPort("peer")
+	peer, err := params.RequireHostPort("peer")
+	if err != nil {
+		return err
+	}
+	endpoint, err := peer.Resolve(ctx)
 	if err != nil {
 		return fmt.Errorf("error parsing peer: %w", err)
 	}
 	d := &Dialer{
-		DestAddr: ip,
-		DestPort: port,
+		DestAddr: endpoint.IP,
+		DestPort: endpoint.Port,
 		Cost:     cost,
 	}
 	var tlsEnabled bool
-	tlsEnabled, err = params.GetBool("tls", false)
+	tlsEnabled, err = params.BoolOrDefault("tls", false)
 	if err != nil {
 		return fmt.Errorf("error parsing tls: %w", err)
 	}
@@ -163,7 +168,7 @@ func RunDialerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost f
 }
 
 type Listener struct {
-	ListenAddr net.IP
+	ListenAddr proto.IP
 	ListenPort uint16
 	Cost       float32
 	TLS        *tls.Config
@@ -171,7 +176,7 @@ type Listener struct {
 
 func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Addr, error) {
 	var addr string
-	if l.ListenAddr == nil {
+	if l.ListenAddr == "" {
 		addr = fmt.Sprintf(":%d", l.ListenPort)
 	} else {
 		addr = net.JoinHostPort(l.ListenAddr.String(), strconv.Itoa(int(l.ListenPort)))
@@ -206,16 +211,13 @@ func (l *Listener) Run(ctx context.Context, pr backends.ProtocolRunner) (net.Add
 
 // RunListenerFromConfig runs a listener from settings in a config.Params
 func RunListenerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost float32, params config.Params) error {
-	listenPort, err := params.GetPort("port")
+	listenPort, err := params.RequirePort("port")
 	if err != nil {
 		return fmt.Errorf("invalid port number in listener: %w", err)
 	}
-	var listenIP net.IP
-	if _, ok := params["listen_ip"]; ok {
-		listenIP, err = params.GetIP("listen_ip")
-		if err != nil {
-			return fmt.Errorf("invalid listen_ip value: %w", err)
-		}
+	listenIP, err := params.IPOrDefault("listen_ip", "")
+	if err != nil {
+		return err
 	}
 	l := &Listener{
 		ListenAddr: listenIP,
@@ -223,7 +225,7 @@ func RunListenerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost
 		Cost:       cost,
 	}
 	var tlsEnabled bool
-	tlsEnabled, err = params.GetBool("tls", false)
+	tlsEnabled, err = params.BoolOrDefault("tls", false)
 	if err != nil {
 		return fmt.Errorf("error parsing tls: %w", err)
 	}
@@ -245,7 +247,7 @@ func RunListenerFromConfig(ctx context.Context, pr backends.ProtocolRunner, cost
 		}
 		l.TLS.Certificates = []tls.Certificate{cert}
 		var reqClientCert bool
-		reqClientCert, err = params.GetBool("require_client_cert", false)
+		reqClientCert, err = params.BoolOrDefault("require_client_cert", false)
 		if err != nil {
 			return fmt.Errorf("error parsing require_client_cert: %w", err)
 		}

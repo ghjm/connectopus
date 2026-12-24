@@ -20,7 +20,7 @@ type testBackend struct {
 	gotWrite     syncro.Var[bool]
 }
 
-func (b *testBackend) MTU() int {
+func (b *testBackend) MTU() uint16 {
 	return 1500
 }
 

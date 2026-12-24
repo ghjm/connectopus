@@ -27,8 +27,8 @@ import (
 	"time"
 )
 
-// netopus implements proto.Netopus
-type netopus struct {
+// Node runs a Connectopus network node.
+type Node struct {
 	ctx            context.Context
 	addr           proto.IP
 	name           string
@@ -44,13 +44,10 @@ type netopus struct {
 	externalRoutes syncro.Map[string, externalRouteInfo]
 	externalNames  syncro.Map[string, externalNameInfo]
 	updateSender   timerunner.TimeRunner
-	oobPorts       syncro.Map[uint16, *OOBPacketConn]
-	configInfo     syncro.Var[configInfo]
-	newConfigFunc  func([]byte, []byte)
+	oobPorts       syncro.Map[uint16, *oobPacketConn]
+	configInfo     syncro.Var[proto.ConfigUpdate]
+	newConfigFunc  func(proto.SignedConfig)
 }
-
-// Ensure netopus implements Netopus
-var _ proto.Netopus = (*netopus)(nil)
 
 const (
 	connectionStateInit byte = iota
@@ -62,12 +59,6 @@ const (
 	initDeadline       = 10 * time.Second
 	oobStartupDeadline = 10 * time.Second
 )
-
-type configInfo struct {
-	configVersion   time.Time
-	configData      []byte
-	configSignature []byte
-}
 
 // externalRouteInfo stores information about a route
 type externalRouteInfo struct {
@@ -129,6 +120,7 @@ func compareUint64(a, b uint64) int {
 }
 
 type writeRequest struct {
+	ctx    context.Context
 	data   []byte
 	result chan error
 }
@@ -153,7 +145,7 @@ type sessionEvent struct {
 	kind  sessionEventKind
 	oob   *oobResult
 	gen   uint64
-	pc    *OOBPacketConn
+	pc    *oobPacketConn
 	reply chan bool
 }
 
@@ -161,14 +153,14 @@ var errWriteQueueFull = errors.New("session write queue full")
 
 // protoSession represents one running session of a protocol
 type protoSession struct {
-	n          *netopus
+	n          *Node
 	ctx        context.Context
 	cancel     context.CancelFunc
 	conn       backends.BackendConnection
 	cost       float32
 	localNonce string
 
-	readChan  chan proto.Msg
+	readChan  chan proto.Message
 	writeChan chan writeRequest
 	events    chan sessionEvent
 	wg        sync.WaitGroup
@@ -189,7 +181,7 @@ type protoSession struct {
 	remoteAddr         syncro.Var[proto.IP]
 	connectionState    syncro.Var[byte]
 	connStart          syncro.Var[time.Time]
-	oobRoutePacketConn syncro.Var[*OOBPacketConn]
+	oobRoutePacketConn syncro.Var[*oobPacketConn]
 	oobRouteConn       syncro.Var[net.Conn]
 	routeUpdates       chan *proto.RoutingUpdate
 }
@@ -203,31 +195,34 @@ type nodeInfo struct {
 	lastUpdate    time.Time
 }
 
-type npOpts struct {
-	mtu uint16
-	ncf func([]byte, []byte)
+var (
+	_ proto.NameService    = (*Node)(nil)
+	_ proto.OOBConnector   = (*Node)(nil)
+	_ proto.ConfigUpdater  = (*Node)(nil)
+	_ proto.ExternalRouter = (*Node)(nil)
+)
+
+type Options struct {
+	MTU      uint16
+	OnConfig func(proto.SignedConfig)
 }
 
-// New constructs and returns a new network node on a given address
-func New(ctx context.Context, addr proto.IP, name string, opts ...func(*npOpts)) (proto.Netopus, error) {
-	o := &npOpts{
-		mtu: 1500,
-	}
-	for _, opt := range opts {
-		opt(o)
+func New(ctx context.Context, addr proto.IP, nodeName string, o Options) (*Node, error) {
+	if o.MTU == 0 {
+		o.MTU = 1500
 	}
 	if len(addr) != net.IPv6len {
 		return nil, fmt.Errorf("address must be IPv6")
 	}
-	stack, err := netstack.NewStackDefault(ctx, net.IP(addr), o.mtu)
+	stack, err := netstack.NewStackDefault(ctx, addr, o.MTU)
 	if err != nil {
 		return nil, err
 	}
-	n := &netopus{
+	n := &Node{
 		ctx:         ctx,
 		addr:        addr,
-		name:        name,
-		mtu:         o.mtu,
+		name:        nodeName,
+		mtu:         o.MTU,
 		stack:       stack,
 		router:      router.New(ctx, addr, 100*time.Millisecond),
 		sessionInfo: syncro.NewVar(make(sessInfo)),
@@ -236,8 +231,8 @@ func New(ctx context.Context, addr proto.IP, name string, opts ...func(*npOpts))
 		epoch:         uint64(time.Now().UnixNano()),
 		sequence:      syncro.Var[uint64]{},
 		knownNodeInfo: syncro.Map[proto.IP, nodeInfo]{},
-		oobPorts:      syncro.Map[uint16, *OOBPacketConn]{},
-		newConfigFunc: o.ncf,
+		oobPorts:      syncro.Map[uint16, *oobPacketConn]{},
+		newConfigFunc: o.OnConfig,
 	}
 	go func() {
 		routerUpdateChan := n.router.SubscribeUpdates()
@@ -290,23 +285,11 @@ func New(ctx context.Context, addr proto.IP, name string, opts ...func(*npOpts))
 	return n, nil
 }
 
-func WithMTU(mtu uint16) func(*npOpts) {
-	return func(o *npOpts) {
-		o.mtu = mtu
-	}
-}
-
-func WithNewConfigFunc(ncf func([]byte, []byte)) func(*npOpts) {
-	return func(o *npOpts) {
-		o.ncf = ncf
-	}
-}
-
 // LeastMTU gives the smallest MTU of any backend defined on a node.  If there are no backends, defaultMTU is returned.
 func LeastMTU(node config.Node, defaultMTU uint16) uint16 {
 	mtu := uint16(math.MaxUint16)
 	for _, b := range node.Backends {
-		spec := backend_registry.LookupBackend(b.GetString("type", ""))
+		spec := backend_registry.LookupBackend(b.StringOrDefault("type", ""))
 		if spec != nil && spec.MTU < mtu {
 			mtu = spec.MTU
 		}
@@ -318,7 +301,7 @@ func LeastMTU(node config.Node, defaultMTU uint16) uint16 {
 }
 
 // MTU returns the global MTU for the Netopus instance.  This may not be the same as the MTU for a given backend.
-func (n *netopus) MTU() uint16 {
+func (n *Node) MTU() uint16 {
 	return n.mtu
 }
 
@@ -337,7 +320,7 @@ func (p *protoSession) backendReadLoop() {
 		select {
 		case <-p.ctx.Done():
 			return
-		case p.readChan <- proto.Msg(data):
+		case p.readChan <- proto.Message(data):
 		}
 	}
 }
@@ -348,6 +331,9 @@ func (p *protoSession) writeLoop() {
 		case <-p.ctx.Done():
 			return
 		case req := <-p.writeChan:
+			if req.ctx != nil && req.ctx.Err() != nil {
+				continue
+			}
 			err := p.conn.WriteMessage(req.data)
 			if req.result != nil {
 				select {
@@ -390,7 +376,7 @@ func (p *protoSession) sendSync(ctx context.Context, data []byte) error {
 	}
 	result := make(chan error, 1)
 	select {
-	case p.writeChan <- writeRequest{data: data, result: result}:
+	case p.writeChan <- writeRequest{ctx: ctx, data: data, result: result}:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-p.ctx.Done():
@@ -414,7 +400,7 @@ func (p *protoSession) sendControl(data []byte) {
 }
 
 func (p *protoSession) sendInit(ack bool) {
-	im := &proto.InitMsg{
+	im := &proto.InitMessage{
 		Version: proto.ProtocolVersion,
 		MyAddr:  p.n.addr,
 		Epoch:   p.n.epoch,
@@ -430,7 +416,7 @@ func (p *protoSession) sendInit(ack bool) {
 }
 
 func (p *protoSession) sendActivate() {
-	am := &proto.ActivateMsg{
+	am := &proto.ActivateMessage{
 		MyAddr: p.n.addr,
 		Epoch:  p.n.epoch,
 		Nonce:  p.localNonce,
@@ -444,7 +430,7 @@ func (p *protoSession) sendActivate() {
 }
 
 func (p *protoSession) sendKeepaliveReply() {
-	kr := &proto.KeepaliveReplyMsg{}
+	kr := &proto.KeepaliveReplyMessage{}
 	data, err := kr.Marshal()
 	if err != nil {
 		log.Errorf("error marshaling keepalive reply: %s", err)
@@ -454,7 +440,7 @@ func (p *protoSession) sendKeepaliveReply() {
 }
 
 func (p *protoSession) sendKeepalive() {
-	km := &proto.KeepaliveMsg{}
+	km := &proto.KeepaliveMessage{}
 	data, err := km.Marshal()
 	if err != nil {
 		log.Errorf("error marshaling keepalive: %s", err)
@@ -467,13 +453,13 @@ func (p *protoSession) oobRoleKey() (proto.IP, proto.IP) {
 	return p.n.addr, p.remoteAddr.Get()
 }
 
-func (p *protoSession) isOOBListener() bool {
+func (p *protoSession) isoobListener() bool {
 	local, remote := p.oobRoleKey()
 	return strings.Compare(string(local), string(remote)) < 0
 }
 
-func (p *protoSession) oobHello(ack bool) *proto.OOBHelloMsg {
-	return &proto.OOBHelloMsg{
+func (p *protoSession) oobHello(ack bool) *proto.OOBHelloMessage {
+	return &proto.OOBHelloMessage{
 		Version:     proto.ProtocolVersion,
 		MyAddr:      p.n.addr,
 		RemoteAddr:  p.remoteAddr.Get(),
@@ -485,7 +471,7 @@ func (p *protoSession) oobHello(ack bool) *proto.OOBHelloMsg {
 	}
 }
 
-func (p *protoSession) validateOOBHello(h *proto.OOBHelloMsg) bool {
+func (p *protoSession) validateOOBHello(h *proto.OOBHelloMessage) bool {
 	return h.Version == proto.ProtocolVersion &&
 		h.MyAddr.Equal(p.remoteAddr.Get()) &&
 		h.RemoteAddr.Equal(p.n.addr) &&
@@ -527,7 +513,7 @@ func (p *protoSession) serverOOBHandshake(conn net.Conn) (*bufio.Reader, error) 
 		_ = conn.SetReadDeadline(time.Time{})
 	}()
 	reader := bufio.NewReader(conn)
-	var hello proto.OOBHelloMsg
+	var hello proto.OOBHelloMessage
 	if err := readJSONLine(reader, &hello); err != nil {
 		return nil, err
 	}
@@ -551,7 +537,7 @@ func (p *protoSession) clientOOBHandshake(conn net.Conn) (*bufio.Reader, error) 
 		return nil, err
 	}
 	reader := bufio.NewReader(conn)
-	var hello proto.OOBHelloMsg
+	var hello proto.OOBHelloMessage
 	if err := readJSONLine(reader, &hello); err != nil {
 		return nil, err
 	}
@@ -561,7 +547,7 @@ func (p *protoSession) clientOOBHandshake(conn net.Conn) (*bufio.Reader, error) 
 	return reader, nil
 }
 
-func (p *protoSession) publishOOBPacketConn(ctx context.Context, gen uint64, pc *OOBPacketConn) bool {
+func (p *protoSession) publishOOBPacketConn(ctx context.Context, gen uint64, pc *oobPacketConn) bool {
 	reply := make(chan bool, 1)
 	ev := sessionEvent{kind: evtSetOOBPacketConn, gen: gen, pc: pc, reply: reply}
 	select {
@@ -581,7 +567,7 @@ func (p *protoSession) publishOOBPacketConn(ctx context.Context, gen uint64, pc 
 	}
 }
 
-func (p *protoSession) clearOOBPacketConn(ctx context.Context, gen uint64, pc *OOBPacketConn) {
+func (p *protoSession) clearOOBPacketConn(ctx context.Context, gen uint64, pc *oobPacketConn) {
 	reply := make(chan bool, 1)
 	ev := sessionEvent{kind: evtClearOOBPacketConn, gen: gen, pc: pc, reply: reply}
 	select {
@@ -619,19 +605,12 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		pc, err := NewPacketConn(ctx, p.sendRoutingOOB, nil, p.n.addr, 0)
-		if err != nil {
-			log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
-			if !p.waitActiveRetry(ctx, &backoff) {
-				return
-			}
-			continue
-		}
+		pc := newPacketConn(ctx, p.sendRoutingOOB, p.n.addr, 0)
 		if !p.publishOOBPacketConn(ctx, gen, pc) {
 			_ = pc.Close()
 			return
 		}
-		orc, err := DialOOB(ctx, proto.OOBAddr{Host: p.remoteAddr.Get(), Port: 0}, pc)
+		orc, err := DialOOB(ctx, proto.OOBAddr{IP: p.remoteAddr.Get(), Port: 0}, pc)
 		if err != nil {
 			log.Debugf("%s: RoutingOOB dialing %s: error %s", p.n.addr.String(),
 				p.remoteAddr.Get().String(), err)
@@ -669,12 +648,7 @@ func (p *protoSession) runOOBClient(gen uint64, ctx context.Context) {
 }
 
 func (p *protoSession) runOOBServer(gen uint64, ctx context.Context) {
-	pc, err := NewPacketConn(ctx, p.sendRoutingOOB, nil, p.n.addr, 0)
-	if err != nil {
-		log.Errorf("%s: packet conn error: %s", p.n.addr.String(), err)
-		p.cancel()
-		return
-	}
+	pc := newPacketConn(ctx, p.sendRoutingOOB, p.n.addr, 0)
 	if !p.publishOOBPacketConn(ctx, gen, pc) {
 		_ = pc.Close()
 		return
@@ -739,7 +713,7 @@ func (p *protoSession) startActive() {
 	ctx := p.activeCtx
 	p.activeStart = time.Now()
 	p.connectionState.Set(connectionStateInit)
-	if p.isOOBListener() {
+	if p.isoobListener() {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -858,7 +832,7 @@ func (p *protoSession) routeReader(ctx context.Context, reader *bufio.Reader) {
 	}
 }
 
-func (p *protoSession) handleInit(msg *proto.InitMsg) {
+func (p *protoSession) handleInit(msg *proto.InitMessage) {
 	if msg.Version != proto.ProtocolVersion {
 		log.Warnf("%s: unsupported protocol version %d from %s", p.n.addr.String(),
 			msg.Version, msg.MyAddr.String())
@@ -909,7 +883,7 @@ func (p *protoSession) handleInit(msg *proto.InitMsg) {
 	}
 }
 
-func (p *protoSession) handleActivate(msg *proto.ActivateMsg) {
+func (p *protoSession) handleActivate(msg *proto.ActivateMessage) {
 	if !p.identified || !msg.MyAddr.Equal(p.remoteAddr.Get()) ||
 		msg.Epoch != p.remoteEpoch || msg.Nonce != p.remoteNonce {
 		log.Warnf("%s: activate message does not match session", p.n.addr.String())
@@ -925,7 +899,7 @@ func (p *protoSession) handleActivate(msg *proto.ActivateMsg) {
 	}
 }
 
-func (p *protoSession) handleMessage(data proto.Msg) {
+func (p *protoSession) handleMessage(data proto.Message) {
 	msgAny, err := data.Unmarshal()
 	if err != nil {
 		log.Warnf("packet unmarshaling error: %s", err)
@@ -933,13 +907,13 @@ func (p *protoSession) handleMessage(data proto.Msg) {
 	}
 	p.lastActivity = time.Now()
 	switch msg := msgAny.(type) {
-	case *proto.InitMsg:
+	case *proto.InitMessage:
 		p.handleInit(msg)
-	case *proto.ActivateMsg:
+	case *proto.ActivateMessage:
 		p.handleActivate(msg)
-	case *proto.KeepaliveMsg:
+	case *proto.KeepaliveMessage:
 		p.sendKeepaliveReply()
-	case *proto.KeepaliveReplyMsg:
+	case *proto.KeepaliveReplyMessage:
 	case []byte:
 		if p.active && p.connectionState.Get() == connectionStateConnected {
 			err = p.n.SendPacket(data)
@@ -955,7 +929,7 @@ func (p *protoSession) handleMessage(data proto.Msg) {
 		}
 	case *proto.OOBMessage:
 		if p.active && p.connectionState.Get() == connectionStateConnected {
-			err = p.n.SendOOB(msg)
+			err = p.n.sendOOBMessage(p.ctx, msg)
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrBusy) {
 				log.Warnf("OOB error from %s:%d to %s:%d: %s",
 					msg.SourceAddr, msg.SourcePort, msg.DestAddr, msg.DestPort, err)
@@ -966,7 +940,7 @@ func (p *protoSession) handleMessage(data proto.Msg) {
 			opc := p.oobRoutePacketConn.Get()
 			if opc != nil {
 				oobMsg := (*proto.OOBMessage)(msg)
-				err = opc.IncomingPacket(oobMsg)
+				err = opc.deliverOOBMessage(oobMsg)
 				if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrBusy) {
 					log.Warnf("OOB error from %s:%d to %s:%d: %s",
 						msg.SourceAddr, msg.SourcePort, msg.DestAddr, msg.DestPort, err)
@@ -1101,7 +1075,7 @@ func (p *protoSession) queueRoutingUpdate(update *proto.RoutingUpdate) {
 	}
 }
 
-func (n *netopus) setActiveSessionLocked(addr proto.IP, oldSess, newSess *protoSession) {
+func (n *Node) setActiveSessionLocked(addr proto.IP, oldSess, newSess *protoSession) {
 	n.sessionInfo.WorkWith(func(s *sessInfo) {
 		si := *s
 		if oldSess != nil && si[addr] == oldSess {
@@ -1114,7 +1088,7 @@ func (n *netopus) setActiveSessionLocked(addr proto.IP, oldSess, newSess *protoS
 	})
 }
 
-func (n *netopus) registerSession(p *protoSession) (oldActive *protoSession, isActive bool, evicted []*protoSession) {
+func (n *Node) registerSession(p *protoSession) (oldActive *protoSession, isActive bool, evicted []*protoSession) {
 	addr := p.remoteAddr.Get()
 	n.peers.WorkWith(func(_peers *map[proto.IP]*peerInfo) {
 		peers := *_peers
@@ -1162,7 +1136,7 @@ func (n *netopus) registerSession(p *protoSession) (oldActive *protoSession, isA
 	return
 }
 
-func (n *netopus) unregisterSession(p *protoSession) (newActive *protoSession) {
+func (n *Node) unregisterSession(p *protoSession) (newActive *protoSession) {
 	addr := p.remoteAddr.Get()
 	if len(addr) == 0 {
 		return nil
@@ -1195,7 +1169,7 @@ func (n *netopus) unregisterSession(p *protoSession) (newActive *protoSession) {
 	return
 }
 
-func (n *netopus) activateSession(p *protoSession) (oldActive *protoSession, changed bool) {
+func (n *Node) activateSession(p *protoSession) (oldActive *protoSession, changed bool) {
 	addr := p.remoteAddr.Get()
 	n.peers.WorkWith(func(_peers *map[proto.IP]*peerInfo) {
 		peers := *_peers
@@ -1232,7 +1206,7 @@ func randomNonce() (string, error) {
 }
 
 // RunProtocol runs the Netopus protocol over a given backend connection
-func (n *netopus) RunProtocol(ctx context.Context, cost float32, conn backends.BackendConnection) {
+func (n *Node) RunProtocol(ctx context.Context, cost float32, conn backends.BackendConnection) {
 	if cost <= 0 {
 		cost = 1.0
 	}
@@ -1251,7 +1225,7 @@ func (n *netopus) RunProtocol(ctx context.Context, cost float32, conn backends.B
 		conn:         conn,
 		cost:         cost,
 		localNonce:   localNonce,
-		readChan:     make(chan proto.Msg),
+		readChan:     make(chan proto.Message),
 		writeChan:    make(chan writeRequest, 256),
 		events:       make(chan sessionEvent, 64),
 		routeUpdates: make(chan *proto.RoutingUpdate, 32),
@@ -1277,7 +1251,7 @@ func (n *netopus) RunProtocol(ctx context.Context, cost float32, conn backends.B
 }
 
 // netStackReadLoop reads packets from the netstack and processes them
-func (n *netopus) netStackReadLoop() {
+func (n *Node) netStackReadLoop() {
 	readChan := n.stack.SubscribePackets()
 	for {
 		select {
@@ -1296,7 +1270,7 @@ func (n *netopus) netStackReadLoop() {
 	}
 }
 
-func (n *netopus) sendICMPv6Error(origPacket header.IPv6, icmpType header.ICMPv6Type, icmpCode header.ICMPv6Code) {
+func (n *Node) sendICMPv6Error(origPacket header.IPv6, icmpType header.ICMPv6Type, icmpCode header.ICMPv6Code) {
 	extraSize := header.IPv6MinimumSize + 8
 	if extraSize > len(origPacket) {
 		extraSize = len(origPacket)
@@ -1323,7 +1297,7 @@ func (n *netopus) sendICMPv6Error(origPacket header.IPv6, icmpType header.ICMPv6
 }
 
 // SendPacket sends a single IPv6 packet over the network.
-func (n *netopus) SendPacket(packet []byte) error {
+func (n *Node) SendPacket(packet []byte) error {
 	if len(packet) < header.IPv6MinimumSize || packet[0]>>4 != 6 {
 		return fmt.Errorf("malformed IPv6 packet")
 	}
@@ -1384,15 +1358,17 @@ func (n *netopus) SendPacket(packet []byte) error {
 	return nil
 }
 
-// SendOOB sends a single OOB packet over the network.
-func (n *netopus) SendOOB(msg *proto.OOBMessage) error {
+func (n *Node) sendOOBMessage(ctx context.Context, msg *proto.OOBMessage) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	// Check if we can deliver the packet locally
 	if msg.DestAddr.Equal(n.addr) {
 		pc, ok := n.oobPorts.Get(msg.DestPort)
 		if !ok {
 			return fmt.Errorf("OOB port unreachable")
 		}
-		return pc.IncomingPacket(msg)
+		return pc.deliverOOBMessage(msg)
 	}
 
 	// Packet is being forwarded, so check the hop count
@@ -1427,16 +1403,16 @@ func (n *netopus) SendOOB(msg *proto.OOBMessage) error {
 }
 
 // KCP can flush during teardown after another session has taken over.
-func (p *protoSession) sendRoutingOOB(msg *proto.OOBMessage) error {
+func (p *protoSession) sendRoutingOOB(ctx context.Context, msg *proto.OOBMessage) error {
 	msgBytes, err := (*proto.RouteOOBMessage)(msg).Marshal()
 	if err != nil {
 		return fmt.Errorf("RouteOOB marshal error: %w", err)
 	}
-	return p.sendSync(p.ctx, msgBytes)
+	return p.sendSync(ctx, msgBytes)
 }
 
 // floodRoutingUpdate forwards a message to all neighbors except one (likely the one we received it from)
-func (n *netopus) floodRoutingUpdate(update *proto.RoutingUpdate, except *proto.IP) {
+func (n *Node) floodRoutingUpdate(update *proto.RoutingUpdate, except *proto.IP) {
 	n.sessionInfo.WorkWithReadOnly(func(s sessInfo) {
 		for node, sess := range s {
 			if except != nil && node == *except {
@@ -1450,8 +1426,8 @@ func (n *netopus) floodRoutingUpdate(update *proto.RoutingUpdate, except *proto.
 }
 
 // generateRoutingUpdate produces a routing update suitable for being sent to peers.
-func (n *netopus) generateRoutingUpdate() (*proto.RoutingUpdate, error) {
-	conns := make(proto.RoutingConns)
+func (n *Node) generateRoutingUpdate() (*proto.RoutingUpdate, error) {
+	conns := make(proto.RoutingConnections)
 	n.sessionInfo.WorkWithReadOnly(func(s sessInfo) {
 		for _, sess := range s {
 			if sess.connectionState.Get() == connectionStateConnected {
@@ -1477,12 +1453,12 @@ func (n *netopus) generateRoutingUpdate() (*proto.RoutingUpdate, error) {
 		UpdateEpoch:   n.epoch,
 		Connections:   conns,
 		Names:         names,
-		ConfigVersion: ci.configVersion,
+		ConfigVersion: ci.Version,
 	}
-	if !n.checkConfigsConverged(ci.configVersion) {
+	if !n.checkConfigsConverged(ci.Version) {
 		log.Debugf("%s: sending updated configuration", n.addr.String())
-		up.ConfigData = ci.configData
-		up.ConfigSignature = ci.configSignature
+		up.ConfigData = ci.YAML
+		up.ConfigSignature = ci.Signature
 	}
 	n.sequence.WorkWith(func(_seq *uint64) {
 		seq := *_seq
@@ -1495,7 +1471,7 @@ func (n *netopus) generateRoutingUpdate() (*proto.RoutingUpdate, error) {
 
 // handleRoutingUpdate updates the local routing table and known nodes data.  Returns a bool indicating whether the
 // update should be forwarded.
-func (n *netopus) handleRoutingUpdate(ru *proto.RoutingUpdate) bool {
+func (n *Node) handleRoutingUpdate(ru *proto.RoutingUpdate) bool {
 	if ru.Origin.String() == n.addr.String() {
 		log.Debugf("%s: rejecting routing update because we are the origin", n.addr.String())
 		return false
@@ -1522,9 +1498,9 @@ func (n *netopus) handleRoutingUpdate(ru *proto.RoutingUpdate) bool {
 		}
 		if n.newConfigFunc != nil && len(ru.ConfigData) > 0 && len(ru.ConfigSignature) > 0 {
 			ci := n.configInfo.Get()
-			if ru.ConfigVersion.After(ci.configVersion) {
+			if ru.ConfigVersion.After(ci.Version) {
 				log.Debugf("%s: received newer configuration from %s", n.addr.String(), ru.Origin)
-				n.newConfigFunc(ru.ConfigData, ru.ConfigSignature)
+				n.newConfigFunc(proto.SignedConfig{YAML: ru.ConfigData, Signature: ru.ConfigSignature})
 			}
 		}
 	})
@@ -1532,7 +1508,7 @@ func (n *netopus) handleRoutingUpdate(ru *proto.RoutingUpdate) bool {
 }
 
 // monitorDeadNodes prunes nodes that haven't had an update in a long time
-func (n *netopus) monitorDeadNodes() {
+func (n *Node) monitorDeadNodes() {
 	for {
 		n.knownNodeInfo.WorkWith(func(_knownNodeInfo *map[proto.IP]nodeInfo) {
 			knownNodeInfo := *_knownNodeInfo
@@ -1553,35 +1529,26 @@ func (n *netopus) monitorDeadNodes() {
 }
 
 // Status returns status of the Netopus instance
-func (n *netopus) Status() *proto.Status {
+func (n *Node) Status() *proto.Status {
 	s := proto.Status{
 		Name: n.name,
-		Addr: n.addr,
+		IP:   n.addr,
 	}
-	s.NameToAddr = make(map[string]string)
-	s.AddrToName = make(map[string]string)
-	s.NameToAddr[n.name] = n.addr.String()
-	s.AddrToName[n.addr.String()] = n.name
+	s.NameToIP = make(map[string]proto.IP)
+	s.IPToName = make(map[proto.IP]string)
+	s.NameToIP[n.name] = n.addr
+	s.IPToName[n.addr] = n.name
 	n.knownNodeInfo.WorkWithReadOnly(func(kn map[proto.IP]nodeInfo) {
 		for k, v := range kn {
-			s.NameToAddr[v.name] = k.String()
-			s.AddrToName[k.String()] = v.name
+			s.NameToIP[v.name] = k
+			s.IPToName[k] = v.name
 		}
 	})
-	s.RouterNodes = make(map[string]map[string]float32)
-	{
-		for k, v := range n.router.Nodes() {
-			r := make(map[string]float32)
-			for k2, v2 := range v {
-				r[k2.String()] = v2
-			}
-			s.RouterNodes[k.String()] = r
-		}
-	}
-	s.Sessions = make(map[string]proto.SessionStatus)
+	s.RoutingNodes = n.router.Nodes()
+	s.Sessions = make(map[proto.IP]proto.SessionStatus)
 	n.sessionInfo.WorkWithReadOnly(func(si sessInfo) {
 		for k, v := range si {
-			s.Sessions[k.String()] = proto.SessionStatus{
+			s.Sessions[k] = proto.SessionStatus{
 				Connected: v.connectionState.Get() == connectionStateConnected,
 				ConnStart: v.connStart.Get(),
 			}
@@ -1591,56 +1558,52 @@ func (n *netopus) Status() *proto.Status {
 }
 
 // DialTCP implements netstack.UserStack
-func (n *netopus) DialTCP(addr net.IP, port uint16) (net.Conn, error) {
+func (n *Node) DialTCP(addr proto.IP, port uint16) (net.Conn, error) {
 	return n.stack.DialTCP(addr, port)
 }
 
 // DialContextTCP implements netstack.UserStack
-func (n *netopus) DialContextTCP(ctx context.Context, addr net.IP, port uint16) (net.Conn, error) {
+func (n *Node) DialContextTCP(ctx context.Context, addr proto.IP, port uint16) (net.Conn, error) {
 	return n.stack.DialContextTCP(ctx, addr, port)
 }
 
 // ListenTCP implements netstack.UserStack
-func (n *netopus) ListenTCP(port uint16) (net.Listener, error) {
+func (n *Node) ListenTCP(port uint16) (net.Listener, error) {
 	return n.stack.ListenTCP(port)
 }
 
 // DialUDP implements netstack.UserStack
-func (n *netopus) DialUDP(lport uint16, addr net.IP, rport uint16) (netstack.UDPConn, error) {
+func (n *Node) DialUDP(lport uint16, addr proto.IP, rport uint16) (netstack.UDPConn, error) {
 	return n.stack.DialUDP(lport, addr, rport)
 }
 
 // AddExternalRoute implements ExternalRouter
-func (n *netopus) AddExternalRoute(name string, dest proto.Subnet, cost float32, outgoingPacketFunc func([]byte) error) {
-	if cost <= 0 {
-		cost = 1.0
+func (n *Node) AddExternalRoute(route proto.ExternalRoute) {
+	if route.Cost <= 0 {
+		route.Cost = 1
 	}
-	n.externalRoutes.Set(name, externalRouteInfo{
-		dest:               dest,
-		cost:               cost,
-		outgoingPacketFunc: outgoingPacketFunc,
-	})
+	n.externalRoutes.Set(route.Name, externalRouteInfo{dest: route.Subnet, cost: route.Cost, outgoingPacketFunc: route.SendPacket})
 	n.updateSender.RunWithin(500 * time.Millisecond)
 }
 
-// DelExternalRoute implements ExternalRouter
-func (n *netopus) DelExternalRoute(name string) {
+// RemoveExternalRoute implements ExternalRouter
+func (n *Node) RemoveExternalRoute(name string) {
 	n.externalRoutes.Delete(name)
 	n.updateSender.RunWithin(500 * time.Millisecond)
 }
 
 // SubscribeUpdates implements ExternalRouter
-func (n *netopus) SubscribeUpdates() <-chan proto.RoutingPolicy {
+func (n *Node) SubscribeUpdates() <-chan proto.RoutingPolicy {
 	return n.router.SubscribeUpdates()
 }
 
 // UnsubscribeUpdates implements ExternalRouter
-func (n *netopus) UnsubscribeUpdates(ch <-chan proto.RoutingPolicy) {
+func (n *Node) UnsubscribeUpdates(ch <-chan proto.RoutingPolicy) {
 	n.router.UnsubscribeUpdates(ch)
 }
 
 // AddExternalName implements NameService
-func (n *netopus) AddExternalName(name string, ip proto.IP) {
+func (n *Node) AddExternalName(name string, ip proto.IP) {
 	n.externalNames.Set(name, externalNameInfo{
 		ip:       ip,
 		fromNode: "",
@@ -1648,17 +1611,16 @@ func (n *netopus) AddExternalName(name string, ip proto.IP) {
 	n.updateSender.RunWithin(500 * time.Millisecond)
 }
 
-// DelExternalName implements NameService
-func (n *netopus) DelExternalName(name string) {
+// RemoveExternalName implements NameService
+func (n *Node) RemoveExternalName(name string) {
 	n.externalNames.Delete(name)
 	n.updateSender.RunWithin(500 * time.Millisecond)
 }
 
-// LookupName implements NameService
-func (n *netopus) LookupName(name string) proto.IP {
+// LookupIP implements NameService
+func (n *Node) LookupIP(name string) proto.IP {
 	if name == n.name {
-		a := n.addr
-		return a
+		return n.addr
 	}
 	var foundIP proto.IP
 	n.knownNodeInfo.WorkWithReadOnly(func(kn map[proto.IP]nodeInfo) {
@@ -1679,8 +1641,8 @@ func (n *netopus) LookupName(name string) proto.IP {
 	return ""
 }
 
-// LookupIP implements NameService
-func (n *netopus) LookupIP(ip proto.IP) string {
+// LookupName implements NameService
+func (n *Node) LookupName(ip proto.IP) string {
 	if ip.Equal(n.addr) {
 		return n.name
 	}
@@ -1700,20 +1662,16 @@ func (n *netopus) LookupIP(ip proto.IP) string {
 	return foundName
 }
 
-func (n *netopus) Addr() proto.IP {
+func (n *Node) IP() proto.IP {
 	return n.addr
 }
 
-func (n *netopus) UpdateConfig(cfg []byte, sig []byte, version time.Time) {
-	n.configInfo.Set(configInfo{
-		configVersion:   version,
-		configData:      cfg,
-		configSignature: sig,
-	})
+func (n *Node) UpdateConfig(update proto.ConfigUpdate) {
+	n.configInfo.Set(update)
 	n.updateSender.RunWithin(100 * time.Millisecond)
 }
 
-func (n *netopus) checkConfigsConverged(myVersion time.Time) bool {
+func (n *Node) checkConfigsConverged(myVersion time.Time) bool {
 	converged := true
 	n.knownNodeInfo.WorkWithReadOnly(func(m map[proto.IP]nodeInfo) {
 		for _, v := range m {
@@ -1726,8 +1684,8 @@ func (n *netopus) checkConfigsConverged(myVersion time.Time) bool {
 	return converged
 }
 
-func (n *netopus) WaitForConfigConvergence(ctx context.Context) error {
-	myVersion := n.configInfo.Get().configVersion
+func (n *Node) WaitForConfigConvergence(ctx context.Context) error {
+	myVersion := n.configInfo.Get().Version
 	for {
 		t := time.NewTimer(time.Second)
 		select {

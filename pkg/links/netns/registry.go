@@ -18,7 +18,7 @@ func (ns *Registry) Add(name string, pid int) {
 	ns.m.Set(name, pid)
 }
 
-func (ns *Registry) Del(name string) {
+func (ns *Registry) Remove(name string) {
 	ns.m.Delete(name)
 }
 

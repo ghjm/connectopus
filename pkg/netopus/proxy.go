@@ -3,22 +3,21 @@ package netopus
 import (
 	"context"
 	"fmt"
-	"net"
 
 	"github.com/ghjm/connectopus/pkg/netstack"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
 
-func (n *netopus) RoutingCosts() proto.RoutingCosts { return n.router.Costs() }
+func (n *Node) RoutingCosts() proto.RoutingCosts { return n.router.Costs() }
 
 // Proxy traffic shares routes, but never enters the ordinary stack or external routes.
-func (n *netopus) NewProxyStack(ctx context.Context) (netstack.UserStack, error) {
+func (n *Node) NewProxyStack(ctx context.Context) (netstack.UserStack, error) {
 	if n.mtu <= header.IPv6MinimumMTU {
 		return nil, fmt.Errorf("MTU too small for proxy packets")
 	}
 	// A transit link may have a smaller MTU than either endpoint.
-	stack, err := netstack.NewStackChannel(ctx, net.IP(n.addr), header.IPv6MinimumMTU)
+	stack, err := netstack.NewStackChannel(ctx, n.addr, header.IPv6MinimumMTU)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +44,7 @@ func (n *netopus) NewProxyStack(ctx context.Context) (netstack.UserStack, error)
 	return stack, nil
 }
 
-func (n *netopus) sendProxyPacket(packet []byte) error {
+func (n *Node) sendProxyPacket(packet []byte) error {
 	if len(packet) < header.IPv6MinimumSize || packet[0]>>4 != 6 {
 		return fmt.Errorf("invalid proxy packet")
 	}
@@ -71,7 +70,7 @@ func (n *netopus) sendProxyPacket(packet []byte) error {
 		return fmt.Errorf("no proxy route to %s", dest)
 	}
 	wire := make([]byte, 1+len(packet))
-	wire[0] = byte(proto.MsgTypeProxy)
+	wire[0] = byte(proto.MessageTypeProxy)
 	copy(wire[1:], packet)
 	header.IPv6(wire[1:]).SetHopLimit(ip.HopLimit() - 1)
 	return session.sendAsync(wire)

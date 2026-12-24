@@ -2,12 +2,13 @@ package netopus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/ghjm/connectopus/pkg/proto"
-	"github.com/ghjm/golib/pkg/syncro"
 	"github.com/xtaci/kcp-go"
 	"math/rand"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -17,49 +18,30 @@ const (
 	inboundChanSize = 256
 )
 
-type OOBPacketConn struct {
-	ctx          context.Context
-	cancel       context.CancelFunc
-	sendFunc     OOBOutboundFunc
-	closeFunc    OOBCloseFunc
-	closeOnce    sync.Once
-	closeErr     error
-	sourceAddr   proto.IP
-	sourcePort   uint16
-	readDeadline syncro.Var[time.Time]
-	inboundChan  chan *proto.OOBMessage
+type oobPacketConn struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	sendFunc  oobOutboundFunc
+	closeFunc func()
+	closeOnce sync.Once
+
+	sourceAddr                  proto.IP
+	sourcePort                  uint16
+	readDeadline, writeDeadline packetDeadline
+	inboundChan                 chan *proto.OOBMessage
 }
 
-type OOBOutboundFunc func(message *proto.OOBMessage) error
-type OOBCloseFunc func() error
+type oobOutboundFunc func(ctx context.Context, message *proto.OOBMessage) error
 
 var ErrPortInUse = fmt.Errorf("port in use")
-var ErrTimeout = fmt.Errorf("timeout")
-var ErrNotImplemented = fmt.Errorf("not implemented")
 var ErrBusy = fmt.Errorf("inbound queue full")
 
-func (n *netopus) NewOOBPacketConn(ctx context.Context, port uint16) (net.PacketConn, error) {
+func (n *Node) NewOOBPacketConn(ctx context.Context, port uint16) (net.PacketConn, error) {
 	var reterr error
-	pcCtx, pcCancel := context.WithCancel(ctx)
-	var opc *OOBPacketConn
-	opc = &OOBPacketConn{
-		ctx:      pcCtx,
-		cancel:   pcCancel,
-		sendFunc: n.SendOOB,
-		closeFunc: func() error {
-			n.oobPorts.WorkWith(func(_m *map[uint16]*OOBPacketConn) {
-				m := *_m
-				if m[port] == opc {
-					delete(m, port)
-				}
-			})
-			return nil
-		},
-		sourceAddr:  n.addr,
-		inboundChan: make(chan *proto.OOBMessage, inboundChanSize),
-	}
-	n.oobPorts.WorkWith(func(_m *map[uint16]*OOBPacketConn) {
+	opc := newPacketConn(ctx, n.sendOOBMessage, n.addr, port)
+	n.oobPorts.WorkWith(func(_m *map[uint16]*oobPacketConn) {
 		m := *_m
+
 		if port == 0 {
 			for {
 				//nolint:gosec // math/rand is ok here
@@ -76,45 +58,43 @@ func (n *netopus) NewOOBPacketConn(ctx context.Context, port uint16) (net.Packet
 			reterr = ErrPortInUse
 			return
 		}
+		opc.sourcePort = port
+		opc.closeFunc = func() {
+			n.oobPorts.WorkWith(func(ports *map[uint16]*oobPacketConn) {
+				if (*ports)[port] == opc {
+					delete(*ports, port)
+				}
+			})
+		}
 		m[port] = opc
 	})
 	if reterr != nil {
-		pcCancel()
+		_ = opc.Close()
 		return nil, reterr
 	}
-	opc.sourcePort = port
-	go func() {
-		<-pcCtx.Done()
-		_ = opc.Close()
-	}()
+	context.AfterFunc(opc.ctx, func() { _ = opc.Close() })
 	return opc, nil
 }
 
-func NewPacketConn(ctx context.Context, sendFunc OOBOutboundFunc, closeFunc OOBCloseFunc, sourceAddr proto.IP, sourcePort uint16) (*OOBPacketConn, error) {
+func newPacketConn(ctx context.Context, sendFunc oobOutboundFunc, sourceAddr proto.IP, sourcePort uint16) *oobPacketConn {
 	pcCtx, pcCancel := context.WithCancel(ctx)
-	opc := &OOBPacketConn{
+	return &oobPacketConn{
 		ctx:         pcCtx,
 		cancel:      pcCancel,
 		sendFunc:    sendFunc,
-		closeFunc:   closeFunc,
 		sourceAddr:  sourceAddr,
 		sourcePort:  sourcePort,
 		inboundChan: make(chan *proto.OOBMessage, inboundChanSize),
 	}
-	go func() {
-		<-pcCtx.Done()
-		_ = opc.Close()
-	}()
-	return opc, nil
 }
 
-func (c *OOBPacketConn) IncomingPacket(msg *proto.OOBMessage) error {
+func (c *oobPacketConn) deliverOOBMessage(msg *proto.OOBMessage) error {
 	if c == nil {
 		return fmt.Errorf("attempt to inject packet to nil connection")
 	}
 	select {
 	case <-c.ctx.Done():
-		return c.ctx.Err()
+		return net.ErrClosed
 	case c.inboundChan <- msg:
 		return nil
 	default:
@@ -122,32 +102,29 @@ func (c *OOBPacketConn) IncomingPacket(msg *proto.OOBMessage) error {
 	}
 }
 
-func (c *OOBPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
+func (c *oobPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	if c == nil {
 		return 0, nil, fmt.Errorf("attempt to read from nil connection")
 	}
-	readDeadline := c.readDeadline.Get()
-	var timerChan <-chan time.Time
-	if !readDeadline.IsZero() {
-		t := time.NewTimer(time.Until(readDeadline))
-		defer t.Stop()
-		timerChan = t.C
+	if c.ctx.Err() != nil {
+		return 0, nil, net.ErrClosed
+	}
+	ctx := c.readDeadline.current(c.ctx)
+	if ctx.Err() != nil {
+		return 0, nil, packetError(ctx)
 	}
 	select {
-	case <-c.ctx.Done():
-		return 0, nil, c.ctx.Err()
-	case <-timerChan:
-		return 0, nil, ErrTimeout
+	case <-ctx.Done():
+		return 0, nil, packetError(ctx)
 	case msg := <-c.inboundChan:
-		if len(msg.Data) > len(p) {
-			return 0, nil, fmt.Errorf("buffer size too small")
-		}
-		copy(p, msg.Data)
-		return len(msg.Data), proto.OOBAddr{Host: msg.SourceAddr, Port: msg.SourcePort}, nil
+		return copy(p, msg.Data), proto.OOBAddr{IP: msg.SourceAddr, Port: msg.SourcePort}, nil
 	}
 }
 
-func (c *OOBPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
+func (c *oobPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
+	if c.ctx.Err() != nil {
+		return 0, net.ErrClosed
+	}
 	oobAddr, ok := addr.(proto.OOBAddr)
 	if !ok {
 		return 0, fmt.Errorf("address not an OOB address")
@@ -155,18 +132,25 @@ func (c *OOBPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	msg := &proto.OOBMessage{
 		SourceAddr: c.sourceAddr,
 		SourcePort: c.sourcePort,
-		DestAddr:   oobAddr.Host,
+		DestAddr:   oobAddr.IP,
 		DestPort:   oobAddr.Port,
-		Data:       p,
+		Data:       append([]byte(nil), p...),
 	}
-	err = c.sendFunc(msg)
+	ctx := c.writeDeadline.current(c.ctx)
+	if ctx.Err() != nil {
+		return 0, packetError(ctx)
+	}
+	err = c.sendFunc(ctx, msg)
+	if err != nil && ctx.Err() != nil {
+		return 0, packetError(ctx)
+	}
 	if err != nil {
 		return 0, err
 	}
 	return len(p), nil
 }
 
-func (c *OOBPacketConn) Close() error {
+func (c *oobPacketConn) Close() error {
 	if c == nil {
 		return fmt.Errorf("attempt to close nil connection")
 	}
@@ -174,45 +158,98 @@ func (c *OOBPacketConn) Close() error {
 		if c.cancel != nil {
 			c.cancel()
 		}
+		_ = c.SetReadDeadline(time.Time{})
+		_ = c.SetWriteDeadline(time.Time{})
 		if c.closeFunc != nil {
-			c.closeErr = c.closeFunc()
+			c.closeFunc()
 		}
 	})
-	return c.closeErr
-}
-
-func (c *OOBPacketConn) LocalAddr() net.Addr {
-	return proto.OOBAddr{Host: c.sourceAddr, Port: c.sourcePort}
-}
-
-func (c *OOBPacketConn) SetDeadline(t time.Time) error {
-	c.readDeadline.Set(t)
 	return nil
 }
 
-func (c *OOBPacketConn) SetReadDeadline(t time.Time) error {
-	c.readDeadline.Set(t)
+func (c *oobPacketConn) LocalAddr() net.Addr {
+	return proto.OOBAddr{IP: c.sourceAddr, Port: c.sourcePort}
+}
+
+// Pending operations share a context until the deadline expires.
+type packetDeadline struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	timer  *time.Timer
+}
+
+func (d *packetDeadline) current(parent context.Context) context.Context {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ctx == nil {
+		d.ctx, d.cancel = context.WithCancelCause(parent)
+	}
+	return d.ctx
+}
+
+func (d *packetDeadline) set(parent context.Context, t time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	if parent.Err() != nil {
+		return net.ErrClosed
+	}
+	if d.ctx == nil || d.ctx.Err() != nil {
+		d.ctx, d.cancel = context.WithCancelCause(parent)
+	}
+	if t.IsZero() {
+		return nil
+	}
+	if delay := time.Until(t); delay <= 0 {
+		d.cancel(os.ErrDeadlineExceeded)
+	} else {
+		var timer *time.Timer
+		timer = time.AfterFunc(delay, func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.timer == timer {
+				d.cancel(os.ErrDeadlineExceeded)
+			}
+		})
+		d.timer = timer
+	}
 	return nil
 }
 
-func (c *OOBPacketConn) SetWriteDeadline(_ time.Time) error {
-	return ErrNotImplemented
+func packetError(ctx context.Context) error {
+	if errors.Is(context.Cause(ctx), os.ErrDeadlineExceeded) {
+		return os.ErrDeadlineExceeded
+	}
+	return net.ErrClosed
 }
 
-type OOBConn struct {
-	*kcp.UDPSession
-	ctx       context.Context
+func (c *oobPacketConn) SetDeadline(t time.Time) error {
+	if err := c.SetReadDeadline(t); err != nil {
+		return err
+	}
+	return c.SetWriteDeadline(t)
+}
+
+func (c *oobPacketConn) SetReadDeadline(t time.Time) error  { return c.readDeadline.set(c.ctx, t) }
+func (c *oobPacketConn) SetWriteDeadline(t time.Time) error { return c.writeDeadline.set(c.ctx, t) }
+
+type oobConn struct {
+	net.Conn
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 	closeErr  error
 }
 
-func setupUDPSess(ctx context.Context, us *kcp.UDPSession) *OOBConn {
+func setupUDPSess(ctx context.Context, us *kcp.UDPSession) *oobConn {
 	sessCtx, sessCancel := context.WithCancel(ctx)
-	oc := &OOBConn{
-		UDPSession: us,
-		ctx:        sessCtx,
-		cancel:     sessCancel,
+	oc := &oobConn{
+		Conn: us,
+
+		cancel: sessCancel,
 	}
 	us.SetMtu(oobMTU)
 	us.SetNoDelay(1, 20, 2, 1)
@@ -223,17 +260,15 @@ func setupUDPSess(ctx context.Context, us *kcp.UDPSession) *OOBConn {
 	return oc
 }
 
-func (c *OOBConn) Close() error {
+func (c *oobConn) Close() error {
 	c.closeOnce.Do(func() {
-		if c.cancel != nil {
-			c.cancel()
-		}
-		c.closeErr = c.UDPSession.Close()
+		c.cancel()
+		c.closeErr = c.Conn.Close()
 	})
 	return c.closeErr
 }
 
-func DialOOB(ctx context.Context, raddr proto.OOBAddr, pc *OOBPacketConn) (net.Conn, error) {
+func DialOOB(ctx context.Context, raddr proto.OOBAddr, pc net.PacketConn) (net.Conn, error) {
 	if pc == nil {
 		return nil, fmt.Errorf("pc cannot be nil")
 	}
@@ -244,48 +279,50 @@ func DialOOB(ctx context.Context, raddr proto.OOBAddr, pc *OOBPacketConn) (net.C
 	return setupUDPSess(ctx, us), nil
 }
 
-func (n *netopus) DialOOB(ctx context.Context, raddr proto.OOBAddr) (net.Conn, error) {
+func (n *Node) DialOOB(ctx context.Context, raddr proto.OOBAddr) (net.Conn, error) {
 	pc, err := n.NewOOBPacketConn(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
-	return DialOOB(ctx, raddr, pc.(*OOBPacketConn))
+	return DialOOB(ctx, raddr, pc)
 }
 
-type OOBListener struct {
-	*kcp.Listener
-	ctx context.Context
+type oobListener struct {
+	net.Listener
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	closeErr  error
 }
 
-func ListenOOB(ctx context.Context, pc *OOBPacketConn) (net.Listener, error) {
+func ListenOOB(ctx context.Context, pc net.PacketConn) (net.Listener, error) {
 	if pc == nil {
 		return nil, fmt.Errorf("pc cannot be nil")
 	}
-	ol := &OOBListener{
-		ctx: ctx,
-	}
-	var err error
-	ol.Listener, err = kcp.ServeConn(nil, 0, 0, pc)
+	listener, err := kcp.ServeConn(nil, 0, 0, pc)
 	if err != nil {
 		return nil, err
 	}
-	go func() {
-		<-ctx.Done()
-		_ = ol.Close()
-		_ = pc.Close()
-	}()
+	listenCtx, cancel := context.WithCancel(ctx)
+	ol := &oobListener{Listener: listener, ctx: listenCtx, cancel: cancel}
+	context.AfterFunc(listenCtx, func() { _ = ol.Close() })
 	return ol, nil
 }
 
-func (n *netopus) ListenOOB(ctx context.Context, port uint16) (net.Listener, error) {
+func (l *oobListener) Close() error {
+	l.closeOnce.Do(func() { l.cancel(); l.closeErr = l.Listener.Close() })
+	return l.closeErr
+}
+
+func (n *Node) ListenOOB(ctx context.Context, port uint16) (net.Listener, error) {
 	pc, err := n.NewOOBPacketConn(ctx, port)
 	if err != nil {
 		return nil, err
 	}
-	return ListenOOB(ctx, pc.(*OOBPacketConn))
+	return ListenOOB(ctx, pc)
 }
 
-func (l *OOBListener) Accept() (net.Conn, error) {
+func (l *oobListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err

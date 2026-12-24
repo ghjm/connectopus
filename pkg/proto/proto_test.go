@@ -20,32 +20,32 @@ func TestType(t *testing.T) {
 		DstAddr:           tcpip.AddrFromSlice(net.IPv6loopback),
 		ExtensionHeaders:  nil,
 	})
-	if Msg(b).Type() != MsgTypeData {
+	if Message(b).Type() != MessageTypeData {
 		t.Errorf("ipv6 header not detected as data")
 	}
-	for mt := range []MsgType{MsgTypeInit, MsgTypeKeepalive} {
+	for mt, want := range []MessageType{MessageTypeData, MessageTypeInit, MessageTypeRouteOOB, MessageTypeOOB, MessageTypeKeepalive, MessageTypeKeepaliveReply, MessageTypeActivate, MessageTypeProxy} {
 		b[0] = byte(mt)
-		if Msg(b).Type() != MsgType(mt) {
+		if Message(b).Type() != want {
 			t.Errorf("message type %d detected wrong", mt)
 		}
 	}
-	b[0] = byte(MaxMsgType + 1)
-	if Msg(b).Type() != MsgTypeError {
+	b[0] = byte(MaxMessageType + 1)
+	if Message(b).Type() != MessageTypeError {
 		t.Errorf("invalid message type did not produce error")
 	}
 }
 
-func TestInitMsg(t *testing.T) {
-	im := &InitMsg{MyAddr: ParseIP("FE00::1")}
+func TestInitMessage(t *testing.T) {
+	im := &InitMessage{MyAddr: ParseIP("FE00::1")}
 	b, err := im.Marshal()
 	if err != nil {
-		t.Errorf("error marshaling InitMsg: %s", err)
+		t.Errorf("error marshaling InitMessage: %s", err)
 	}
-	im2, err := Msg(b).Unmarshal()
+	im2, err := Message(b).Unmarshal()
 	if err != nil {
-		t.Errorf("error unmarshaling InitMsg: %s", err)
+		t.Errorf("error unmarshaling InitMessage: %s", err)
 	}
 	if !reflect.DeepEqual(im, im2) {
-		t.Errorf("round trip error marshaling/unmarshaling InitMsg")
+		t.Errorf("round trip error marshaling/unmarshaling InitMessage")
 	}
 }

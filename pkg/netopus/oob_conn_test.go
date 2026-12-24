@@ -2,13 +2,16 @@ package netopus
 
 import (
 	"context"
+	"errors"
 	"github.com/ghjm/connectopus/pkg/backends/backend_pair"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"go.uber.org/goleak"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -16,34 +19,27 @@ func TestDirect(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var pc1, pc2 *OOBPacketConn
-	ip1 := func(msg *proto.OOBMessage) error {
+	var pc1, pc2 *oobPacketConn
+	ip1 := func(_ context.Context, msg *proto.OOBMessage) error {
 		if pc1 != nil {
-			return pc1.IncomingPacket(msg)
+			return pc1.deliverOOBMessage(msg)
 		}
 		return nil
 	}
-	ip2 := func(msg *proto.OOBMessage) error {
+	ip2 := func(_ context.Context, msg *proto.OOBMessage) error {
 		if pc2 != nil {
-			return pc2.IncomingPacket(msg)
+			return pc2.deliverOOBMessage(msg)
 		}
 		return nil
 	}
-	var err error
-	pc1, err = NewPacketConn(ctx, ip2, nil, proto.ParseIP("FD00::1"), 1234)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pc2, err = NewPacketConn(ctx, ip1, nil, proto.ParseIP("FD00::2"), 1234)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc1 = newPacketConn(ctx, ip2, proto.ParseIP("FD00::1"), 1234)
+	pc2 = newPacketConn(ctx, ip1, proto.ParseIP("FD00::2"), 1234)
 	message := []byte("Hello, world!")
 	wg := sync.WaitGroup{}
 	wg.Add(4)
 	writePacket := func(pc net.PacketConn, addr proto.IP) {
 		defer wg.Done()
-		n, err := pc.WriteTo(message, proto.OOBAddr{Host: addr, Port: 1234})
+		n, err := pc.WriteTo(message, proto.OOBAddr{IP: addr, Port: 1234})
 		if err != nil {
 			t.Errorf("write error: %s", err)
 			return
@@ -81,12 +77,12 @@ func TestOOB(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	n1, err := New(ctx, proto.ParseIP("FD00::1"), "test1", WithMTU(1400))
+	n1, err := New(ctx, proto.ParseIP("FD00::1"), "test1", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n2 proto.Netopus
-	n2, err = New(ctx, proto.ParseIP("FD00::2"), "test2", WithMTU(1400))
+	var n2 *Node
+	n2, err = New(ctx, proto.ParseIP("FD00::2"), "test2", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,12 +92,11 @@ func TestOOB(t *testing.T) {
 	}
 	wg := sync.WaitGroup{}
 	wg.Add(2)
-	for _, n := range []proto.Netopus{n1, n2} {
-		go func(n proto.Netopus) {
+	for _, n := range []*Node{n1, n2} {
+		go func(n *Node) {
 			defer wg.Done()
-			np := n.(*netopus)
 			var remoteIP proto.Subnet
-			if np.addr == proto.ParseIP("FD00::1") {
+			if n.addr == proto.ParseIP("FD00::1") {
 				remoteIP = proto.NewHostOnlySubnet(proto.ParseIP("FD00::2"))
 			} else {
 				remoteIP = proto.NewHostOnlySubnet(proto.ParseIP("FD00::1"))
@@ -130,15 +125,15 @@ func TestOOB(t *testing.T) {
 	message := []byte("Hello, world!")
 	recvChan := make(chan struct{})
 
-	// Test OOBPacketConn
+	// Test oobPacketConn
 	oobPacketConnCtx, oobPacketConnCancel := context.WithCancel(ctx)
 	defer oobPacketConnCancel()
 
-	for _, ns := range [][]proto.Netopus{{n1, n2}, {n2, n1}} {
+	for _, ns := range [][]*Node{{n1, n2}, {n2, n1}} {
 		nLocal := ns[0]
 		nRemote := ns[1]
 
-		// Test OOBPacketConn
+		// Test oobPacketConn
 		var pcSender net.PacketConn
 		pcSender, err = nLocal.NewOOBPacketConn(oobPacketConnCtx, 0)
 		if err != nil {
@@ -204,12 +199,12 @@ func TestOOB(t *testing.T) {
 	}
 	oobPacketConnCancel()
 
-	// Test OOBConn
+	// Test oobConn
 	longMessage := []byte(strings.Repeat("Hello, world!\n", 1000))
-	for _, ns := range [][]proto.Netopus{{n1, n2}, {n2, n1}} {
+	for _, ns := range [][]*Node{{n1, n2}, {n2, n1}} {
 		nLocal := ns[0]
 		nRemote := ns[1]
-		// Test OOBConn
+		// Test oobConn
 		var li net.Listener
 		li, err = nLocal.ListenOOB(ctx, 2345)
 		if err != nil {
@@ -264,7 +259,7 @@ func TestOOB(t *testing.T) {
 			recvChan <- struct{}{}
 		}()
 		go func() {
-			c, err := nRemote.DialOOB(ctx, proto.OOBAddr{Host: nLocal.(*netopus).addr, Port: 2345})
+			c, err := nRemote.DialOOB(ctx, proto.OOBAddr{IP: nLocal.addr, Port: 2345})
 			if err != nil {
 				t.Error(err.Error())
 				return
@@ -304,5 +299,76 @@ func TestOOB(t *testing.T) {
 		case <-recvChan:
 			completed++
 		}
+	}
+}
+
+func TestPacketDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		session := &protoSession{ctx: ctx, writeChan: make(chan writeRequest)}
+		pc := newPacketConn(ctx, session.sendRoutingOOB, proto.ParseIP("fd00::1"), 1)
+		read, write := make(chan error, 1), make(chan error, 1)
+		start := func() {
+			go func() { _, _, err := pc.ReadFrom(make([]byte, 1)); read <- err }()
+			go func() { _, err := pc.WriteTo([]byte{1}, pc.LocalAddr()); write <- err }()
+			synctest.Wait()
+		}
+		timeout := func(err error) {
+			t.Helper()
+			var ne net.Error
+			if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &ne) || !ne.Timeout() {
+				t.Fatalf("expected timeout, got %v", err)
+			}
+		}
+		start()
+		if err := pc.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := pc.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		timeout(<-write)
+		if err := pc.SetReadDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(4 * time.Second)
+		if len(read) != 0 {
+			t.Fatal("cleared deadline fired")
+		}
+		if err := pc.SetDeadline(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		timeout(<-read)
+		_, err := pc.WriteTo(nil, pc.LocalAddr())
+		timeout(err)
+		if err := pc.SetDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		start()
+		if err := pc.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, err := range []error{<-read, <-write} {
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("expected closed, got %v", err)
+			}
+		}
+	})
+}
+
+func TestPacketWriteCopiesData(t *testing.T) {
+	n := &Node{addr: proto.ParseIP("fd00::1")}
+	pc, err := n.NewOOBPacketConn(t.Context(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	data := []byte("abc")
+	if _, err := pc.WriteTo(data, pc.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	data[0] = 'x'
+	if _, _, err := pc.ReadFrom(data); err != nil || string(data) != "abc" {
+		t.Fatalf("ReadFrom returned %q, %v", data, err)
 	}
 }

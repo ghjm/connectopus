@@ -58,7 +58,7 @@ func (p Proxy) validate(node Node) error {
 		if ip == nil || ip.To4() != nil {
 			return fmt.Errorf("expected mesh IPv6 address")
 		}
-		if p.Role == "listen" && !ip.Equal(net.IP(node.Address)) {
+		if p.Role == "listen" && !ip.Equal(net.IP(node.IP)) {
 			return fmt.Errorf("mesh listener must use node address")
 		}
 	}

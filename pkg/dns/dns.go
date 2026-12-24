@@ -15,8 +15,8 @@ type Server struct {
 	Domain     string
 	PacketConn net.PacketConn
 	Listener   net.Listener
-	LookupName func(string) proto.IP
-	LookupIP   func(proto.IP) string
+	LookupIP   func(string) proto.IP
+	LookupName func(proto.IP) string
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -31,7 +31,7 @@ func (s *Server) Run(ctx context.Context) error {
 					qs := strings.TrimSuffix(q.Name, ".")
 					qs = strings.TrimSuffix(qs, s.Domain)
 					qs = strings.TrimSuffix(qs, ".")
-					ip := s.LookupName(qs)
+					ip := s.LookupIP(qs)
 					if len(ip) > 0 {
 						rr, err := dns.NewRR(fmt.Sprintf("%s AAAA %s", q.Name, ip.String()))
 						if err == nil {
@@ -76,7 +76,7 @@ func (s *Server) Run(ctx context.Context) error {
 						ip = proto.ParseIP(forwardAddr)
 					}
 					if ip != "" {
-						name := s.LookupIP(ip)
+						name := s.LookupName(ip)
 						if len(name) > 0 {
 							rr, err := dns.NewRR(fmt.Sprintf("%s PTR %s", q.Name, name+"."+s.Domain+"."))
 							if err == nil {

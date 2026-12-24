@@ -1,4 +1,4 @@
-query GetNetns($name: String) {
+query ListNamespaces($name: String) {
   netns(filter: {name: $name}) {
     name
     pid

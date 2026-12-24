@@ -60,12 +60,12 @@ func TestProxyTransit(t *testing.T) {
 	}()
 	// A local dialer wins on cost but cannot connect. Fall back across b.
 	cfg := &config.Config{Nodes: map[string]config.Node{
-		"a": {Address: a.addr, Proxies: []config.Proxy{
+		"a": {IP: a.addr, Proxies: []config.Proxy{
 			{Label: "stream", Role: "listen", Network: "mesh-tcp", Address: "[fd00::1]:7769"},
 			{Label: "stream", Role: "dial", Network: "mesh-tcp", Address: "[fd00::1]:7788"},
 			{Label: "packet", Role: "listen", Network: "mesh-udp", Address: "[fd00::1]:7769"},
 		}},
-		"c": {Address: c.addr, Proxies: []config.Proxy{
+		"c": {IP: c.addr, Proxies: []config.Proxy{
 			{Label: "stream", Role: "dial", Network: "tcp", Address: target.Addr().String()},
 			{Label: "packet", Role: "dial", Network: "udp", Address: udp.LocalAddr().String()},
 		}},
@@ -85,11 +85,11 @@ func TestProxyTransit(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
-	if conn, err := b.DialContextTCP(timeout, net.IP(c.addr), 7769); err == nil {
+	if conn, err := b.DialContextTCP(timeout, c.addr, 7769); err == nil {
 		_ = conn.Close()
 		t.Fatal("private port reachable on ordinary network")
 	}
-	conn, err := b.DialContextTCP(ctx, net.IP(a.addr), 7769)
+	conn, err := b.DialContextTCP(ctx, a.addr, 7769)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestProxyTransit(t *testing.T) {
 	if err != nil || !bytes.Equal(reply, append([]byte("reply:"), request...)) {
 		t.Fatalf("stream reply length %d: %v", len(reply), err)
 	}
-	client, err := b.DialUDP(0, net.IP(a.addr), 7769)
+	client, err := b.DialUDP(0, a.addr, 7769)
 	if err != nil {
 		t.Fatal(err)
 	}

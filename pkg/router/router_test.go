@@ -196,13 +196,13 @@ func TestRouterSlowSubscriberDoesNotHoldNodeLock(t *testing.T) {
 	r := New(ctx, tcpipAddresses["me"], 10*time.Millisecond)
 	updCh := r.SubscribeUpdates()
 	defer r.UnsubscribeUpdates(updCh)
-	r.UpdateNode(tcpipAddresses["2"], proto.RoutingConns{tcpipSubnets["me"]: 1.0})
+	r.UpdateNode(tcpipAddresses["2"], proto.RoutingConnections{tcpipSubnets["me"]: 1.0})
 	time.Sleep(100 * time.Millisecond)
-	r.UpdateNode(tcpipAddresses["3"], proto.RoutingConns{tcpipSubnets["me"]: 1.0})
+	r.UpdateNode(tcpipAddresses["3"], proto.RoutingConnections{tcpipSubnets["me"]: 1.0})
 	time.Sleep(100 * time.Millisecond)
 	done := make(chan struct{})
 	go func() {
-		r.UpdateNode(tcpipAddresses["4"], proto.RoutingConns{tcpipSubnets["me"]: 1.0})
+		r.UpdateNode(tcpipAddresses["4"], proto.RoutingConnections{tcpipSubnets["me"]: 1.0})
 		close(done)
 	}()
 	select {

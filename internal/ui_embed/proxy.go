@@ -44,7 +44,12 @@ func NewProxy(
 
 const ProxyPortNo = 277
 
-func OOBDialer(n proto.Netopus) func(context.Context, string, string) (net.Conn, error) {
+type OOBNode interface {
+	Status() *proto.Status
+	DialOOB(context.Context, proto.OOBAddr) (net.Conn, error)
+}
+
+func OOBDialer(n OOBNode) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -53,15 +58,11 @@ func OOBDialer(n proto.Netopus) func(context.Context, string, string) (net.Conn,
 		if port != strconv.Itoa(ProxyPortNo) {
 			return nil, fmt.Errorf("port must be %d", ProxyPortNo)
 		}
-		netAddr := n.Status().NameToAddr[host]
-		if netAddr == "" {
+		netIP := n.Status().NameToIP[host]
+		if netIP == "" {
 			return nil, fmt.Errorf("unknown node name")
 		}
-		netIP := proto.ParseIP(netAddr)
-		if netIP == "" {
-			return nil, fmt.Errorf("invalid IP address")
-		}
-		return n.DialOOB(ctx, proto.OOBAddr{Host: netIP, Port: ProxyPortNo})
+		return n.DialOOB(ctx, proto.OOBAddr{IP: netIP, Port: ProxyPortNo})
 	}
 }
 

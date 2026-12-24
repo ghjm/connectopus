@@ -7,7 +7,7 @@ import { Layout } from '@app/Unconfigured/Layout';
 const nodesQuery = gql`
   {
     availableNodes {
-      node
+      nodes
     }
   }
 `;
@@ -15,7 +15,7 @@ const nodesQuery = gql`
 const selectNodeMutation = gql`
   mutation SelectNodeMutation($node: String!) {
     selectNode(node: $node) {
-      mutationID
+      mutationId
     }
   }
 `;
@@ -66,7 +66,7 @@ const MultiNode: React.FunctionComponent = () => {
           <Menu activeItemId={activeItem}>
             <MenuContent>
               <MenuList>
-                {result.data['availableNodes']['node'].map((node) => (
+                {result.data['availableNodes']['nodes'].map((node) => (
                   <MenuItem
                     key={node}
                     itemID={node}
