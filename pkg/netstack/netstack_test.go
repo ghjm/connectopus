@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/syncro"
 	"go.uber.org/goleak"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -11,7 +12,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"io"
-	"net"
 	"testing"
 	"time"
 )
@@ -22,8 +22,8 @@ func testNetstackSubscribe(t *testing.T, stackBuilder NewStackFunc) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	localIP := net.ParseIP("FD00::1")
-	remoteIP := net.ParseIP("FD00::2")
+	localIP := proto.ParseIP("FD00::1")
+	remoteIP := proto.ParseIP("FD00::2")
 	ns, err := stackBuilder(ctx, localIP, 1400)
 	if err != nil {
 		t.Fatalf("error initializing stack: %s", err)
@@ -39,8 +39,8 @@ func testNetstackSubscribe(t *testing.T, stackBuilder NewStackFunc) {
 				return
 			case packet := <-subCh:
 				ip := header.IPv6(packet)
-				if ip.SourceAddress() != tcpip.AddrFromSlice(localIP) ||
-					ip.DestinationAddress() != tcpip.AddrFromSlice(remoteIP) ||
+				if ip.SourceAddress() != tcpip.AddrFromSlice([]byte(localIP)) ||
+					ip.DestinationAddress() != tcpip.AddrFromSlice([]byte(remoteIP)) ||
 					!ip.IsValid(len(packet)) {
 					t.Errorf("incorrect IP header received")
 				}
@@ -90,14 +90,14 @@ func testNetstackInject(t *testing.T, stackBuilder NewStackFunc) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	localIP := net.ParseIP("FD00::1")
-	remoteIP := net.ParseIP("FD00::2")
+	localIP := proto.ParseIP("FD00::1")
+	remoteIP := proto.ParseIP("FD00::2")
 	ns, err := stackBuilder(ctx, localIP, 1400)
 	if err != nil {
 		t.Fatalf("error initializing stack: %s", err)
 	}
 
-	udpConn, err := ns.DialUDP(1234, nil, 0)
+	udpConn, err := ns.DialUDP(1234, "", 0)
 	if err != nil {
 		t.Fatalf("DialUDP error %s", err)
 	}
@@ -131,8 +131,8 @@ func testNetstackInject(t *testing.T, stackBuilder NewStackFunc) {
 		PayloadLength:     uint16(header.UDPMinimumSize + len(testStr)),
 		TransportProtocol: udp.ProtocolNumber,
 		HopLimit:          30,
-		SrcAddr:           tcpip.AddrFromSlice(remoteIP),
-		DstAddr:           tcpip.AddrFromSlice(localIP),
+		SrcAddr:           tcpip.AddrFromSlice([]byte(remoteIP)),
+		DstAddr:           tcpip.AddrFromSlice([]byte(localIP)),
 	})
 	u := header.UDP(packet[header.IPv6MinimumSize:])
 	u.Encode(&header.UDPFields{
@@ -170,7 +170,7 @@ func testNetstack(t *testing.T, stackBuilder NewStackFunc) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	localIP := net.ParseIP("FD00::1")
+	localIP := proto.ParseIP("FD00::1")
 	ns, err := stackBuilder(ctx, localIP, 1400)
 	if err != nil {
 		t.Fatalf("error initializing stack: %s", err)

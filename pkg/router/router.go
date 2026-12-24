@@ -17,7 +17,7 @@ import (
 type Router interface {
 
 	// UpdateNode updates the connection information for a node.
-	UpdateNode(proto.IP, proto.RoutingConns)
+	UpdateNode(proto.IP, proto.RoutingConnections)
 
 	// RemoveNode removes the connection information for a node
 	RemoveNode(proto.IP)
@@ -44,7 +44,7 @@ var _ Router = (*router)(nil)
 type router struct {
 	ctx           context.Context
 	myAddr        proto.IP
-	nodes         syncro.Map[proto.IP, proto.RoutingConns]
+	nodes         syncro.Map[proto.IP, proto.RoutingConnections]
 	costs         syncro.Map[proto.IP, float32]
 	policy        syncro.Map[proto.Subnet, proto.IP]
 	updateWait    time.Duration
@@ -57,7 +57,7 @@ func New(ctx context.Context, myAddr proto.IP, updateWait time.Duration) Router 
 	r := &router{
 		ctx:           ctx,
 		myAddr:        myAddr,
-		nodes:         syncro.Map[proto.IP, proto.RoutingConns]{},
+		nodes:         syncro.Map[proto.IP, proto.RoutingConnections]{},
 		policy:        syncro.Map[proto.Subnet, proto.IP]{},
 		updateWait:    updateWait,
 		updatesBroker: broker.New[proto.RoutingPolicy](ctx),
@@ -66,11 +66,11 @@ func New(ctx context.Context, myAddr proto.IP, updateWait time.Duration) Router 
 	return r
 }
 
-func (r *router) UpdateNode(node proto.IP, conns proto.RoutingConns) {
+func (r *router) UpdateNode(node proto.IP, conns proto.RoutingConnections) {
 	if node == "" {
 		panic("router node cannot be empty string")
 	}
-	r.nodes.WorkWith(func(_n *map[proto.IP]proto.RoutingConns) {
+	r.nodes.WorkWith(func(_n *map[proto.IP]proto.RoutingConnections) {
 		nodes := *_n
 		if reflect.DeepEqual(nodes[node], conns) {
 			return
@@ -81,7 +81,7 @@ func (r *router) UpdateNode(node proto.IP, conns proto.RoutingConns) {
 }
 
 func (r *router) RemoveNode(node proto.IP) {
-	r.nodes.WorkWith(func(_n *map[proto.IP]proto.RoutingConns) {
+	r.nodes.WorkWith(func(_n *map[proto.IP]proto.RoutingConnections) {
 		nodes := *_n
 		_, ok := nodes[node]
 		if ok {
@@ -95,7 +95,7 @@ func (r *router) RemoveNode(node proto.IP) {
 func (r *router) recalculate() {
 	cost := make(proto.RoutingCosts)
 	newPolicy := make(proto.RoutingPolicy)
-	r.nodes.WorkWithReadOnly(func(nodes map[proto.IP]proto.RoutingConns) {
+	r.nodes.WorkWithReadOnly(func(nodes map[proto.IP]proto.RoutingConnections) {
 		interconnect := make(map[proto.IP]map[proto.IP]float32)
 		subnets := make(map[proto.Subnet]map[proto.IP]struct{})
 		for node := range nodes {
@@ -214,9 +214,9 @@ func (r *router) UnsubscribeUpdates(ch <-chan proto.RoutingPolicy) {
 
 func (r *router) Nodes() proto.RoutingNodes {
 	nodesCopy := make(proto.RoutingNodes)
-	r.nodes.WorkWithReadOnly(func(nodes map[proto.IP]proto.RoutingConns) {
+	r.nodes.WorkWithReadOnly(func(nodes map[proto.IP]proto.RoutingConnections) {
 		for k, v := range nodes {
-			nodesCopy[k] = make(proto.RoutingConns)
+			nodesCopy[k] = make(proto.RoutingConnections)
 			for k2, v2 := range v {
 				nodesCopy[k][k2] = v2
 			}

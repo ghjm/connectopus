@@ -46,12 +46,12 @@ type StatusGlobal struct {
 }
 
 type StatusNode struct {
-	Name  string            `json:"name"`
-	Addr  string            `json:"addr"`
-	Conns []*StatusNodeConn `json:"conns"`
+	Name        string                  `json:"name"`
+	Addr        string                  `json:"addr"`
+	Connections []*StatusNodeConnection `json:"connections"`
 }
 
-type StatusNodeConn struct {
+type StatusNodeConnection struct {
 	Subnet string  `json:"subnet"`
 	Cost   float64 `json:"cost"`
 }

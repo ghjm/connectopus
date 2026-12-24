@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/chanreader"
 	"github.com/ghjm/golib/pkg/exit_handler"
 	"github.com/ghjm/golib/pkg/file_cleaner"
@@ -27,30 +28,21 @@ import (
 
 var linkReadyMessage = "netns_shim link ready\n"
 
-type newParams struct {
-	mtu     uint16
-	shimBin string
-}
-
 // Link implements link.Link for a local private network namespace
 type Link struct {
-	chanreader.Publisher
-	shimFd int
-	pid    int
-	mtu    uint16
+	publisher *chanreader.Publisher
+	shimFd    int
+	pid       int
+	mtu       uint16
 }
 
 // New creates a new Linux network namespace based network stack
-func New(ctx context.Context, addr net.IP, domain string, dnsServer string, mods ...func(*newParams)) (*Link, error) {
-	params := &newParams{
-		mtu: 1500,
+func New(ctx context.Context, addr proto.IP, domain string, dnsServer string, params Options) (*Link, error) {
+	if params.MTU == 0 {
+		params.MTU = 1500
 	}
-	for _, mod := range mods {
-		mod(params)
-	}
-
 	ns := &Link{
-		mtu: params.mtu,
+		mtu: params.MTU,
 	}
 
 	// Create the socketpair
@@ -61,7 +53,7 @@ func New(ctx context.Context, addr net.IP, domain string, dnsServer string, mods
 	ns.shimFd = fds[0]
 
 	// Run the command
-	myExec := params.shimBin
+	myExec := params.ShimBin
 	if myExec == "" {
 		myExec, err = os.Executable()
 		if err != nil {
@@ -69,7 +61,7 @@ func New(ctx context.Context, addr net.IP, domain string, dnsServer string, mods
 		}
 	}
 	cmd := exec.CommandContext(ctx, myExec, "netns_shim", "--fd", "3", "--tunif", "nstun",
-		"--addr", fmt.Sprintf("%s/128", addr.String()), "--mtu", fmt.Sprintf("%d", params.mtu),
+		"--addr", fmt.Sprintf("%s/128", addr.String()), "--mtu", fmt.Sprintf("%d", params.MTU),
 		"--domain", domain, "--dns-server", dnsServer)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET | syscall.CLONE_NEWUTS,
@@ -149,8 +141,8 @@ func New(ctx context.Context, addr net.IP, domain string, dnsServer string, mods
 	}()
 
 	// Publish incoming packets to interested receivers
-	ns.Publisher = *chanreader.NewPublisher(ctx, os.NewFile(uintptr(ns.shimFd), "socket"),
-		chanreader.WithBufferSize(1500))
+	ns.publisher = chanreader.NewPublisher(ctx, os.NewFile(uintptr(ns.shimFd), "socket"),
+		chanreader.WithBufferSize(int(params.MTU)))
 
 	// Try not to return until the link is actually ready
 	select {
@@ -160,20 +152,6 @@ func New(ctx context.Context, addr net.IP, domain string, dnsServer string, mods
 		log.Warnf("netns_shim slow to initialize")
 	}
 	return ns, nil
-}
-
-// WithShimBin sets the path to the netns_shim binary.  Used for testing - normal users do not need this.
-func WithShimBin(shimBin string) func(*newParams) {
-	return func(p *newParams) {
-		p.shimBin = shimBin
-	}
-}
-
-// WithMTU sets the MTU for the tunnel interface in the namespace.
-func WithMTU(mtu uint16) func(*newParams) {
-	return func(p *newParams) {
-		p.mtu = mtu
-	}
 }
 
 func (ns *Link) SendPacket(packet []byte) error {

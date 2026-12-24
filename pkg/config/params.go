@@ -1,26 +1,28 @@
 package config
 
 import (
+	"context"
 	"fmt"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"net"
 	"strconv"
 )
 
 type Params map[string]string
 
-func (p Params) GetIP(name string) (net.IP, error) {
+func (p Params) RequireIP(name string) (proto.IP, error) {
 	host, ok := p[name]
 	if !ok {
-		return nil, fmt.Errorf("missing parameter: %s", name)
+		return "", fmt.Errorf("missing parameter: %s", name)
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return nil, fmt.Errorf("invalid IP address: %s", host)
+	ip := proto.ParseIP(host)
+	if ip == "" {
+		return "", fmt.Errorf("invalid IP address: %s", host)
 	}
 	return ip, nil
 }
 
-func (p Params) GetPort(name string) (uint16, error) {
+func (p Params) RequirePort(name string) (uint16, error) {
 	valStr, ok := p[name]
 	if !ok {
 		return 0, fmt.Errorf("missing parameter: %s", name)
@@ -33,37 +35,58 @@ func (p Params) GetPort(name string) (uint16, error) {
 	return uint16(val), nil
 }
 
-func (p Params) GetHostPort(name string) (net.IP, uint16, error) {
-	peer, ok := p[name]
-	if !ok {
-		return nil, 0, fmt.Errorf("missing parameter: %s", name)
+func (p Params) IPOrDefault(name string, fallback proto.IP) (proto.IP, error) {
+	if _, ok := p[name]; !ok {
+		return fallback, nil
 	}
-	host, portStr, err := net.SplitHostPort(peer)
-	if err != nil {
-		return nil, 0, fmt.Errorf("error parsing %s: %w", name, err)
-	}
-	var port uint64
-	port, err = strconv.ParseUint(portStr, 10, 16)
-	if err != nil {
-		return nil, 0, fmt.Errorf("error parsing %s: %w", name, err)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		var ips []net.IP
-		ips, err = net.LookupIP(host)
-		if err != nil {
-			return nil, 0, fmt.Errorf("hostname lookup error in %s: %w", name, err)
-		}
-		if len(ips) == 0 {
-			return nil, 0, fmt.Errorf("hostname did not resolve to any IP addresses in %s", name)
-		}
-		ip = ips[0]
-	}
-	// #nosec G115
-	return ip, uint16(port), nil
+	return p.RequireIP(name)
 }
 
-func (p Params) GetString(name string, defaultValue string) string {
+type HostPort struct {
+	Host string
+	Port uint16
+}
+
+type Endpoint struct {
+	IP   proto.IP
+	Port uint16
+}
+
+func (p Params) RequireHostPort(name string) (HostPort, error) {
+	peer, ok := p[name]
+	if !ok {
+		return HostPort{}, fmt.Errorf("missing parameter: %s", name)
+	}
+	host, service, err := net.SplitHostPort(peer)
+	if err != nil {
+		return HostPort{}, fmt.Errorf("error parsing %s: %w", name, err)
+	}
+	if host == "" {
+		return HostPort{}, fmt.Errorf("missing host in %s", name)
+	}
+	port, err := strconv.ParseUint(service, 10, 16)
+	if err != nil {
+		return HostPort{}, fmt.Errorf("error parsing %s: %w", name, err)
+	}
+	return HostPort{Host: host, Port: uint16(port)}, nil
+}
+
+func (hp HostPort) Resolve(ctx context.Context) (Endpoint, error) {
+	ip := proto.ParseIP(hp.Host)
+	if ip == "" {
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", hp.Host)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		if len(addrs) == 0 {
+			return Endpoint{}, fmt.Errorf("no addresses for %s", hp.Host)
+		}
+		ip = proto.IP(addrs[0].Unmap().AsSlice())
+	}
+	return Endpoint{IP: ip, Port: hp.Port}, nil
+}
+
+func (p Params) StringOrDefault(name string, defaultValue string) string {
 	valStr, ok := p[name]
 	if !ok {
 		return defaultValue
@@ -71,7 +94,7 @@ func (p Params) GetString(name string, defaultValue string) string {
 	return valStr
 }
 
-func (p Params) GetBool(name string, defaultValue bool) (bool, error) {
+func (p Params) BoolOrDefault(name string, defaultValue bool) (bool, error) {
 	valStr, ok := p[name]
 	if !ok {
 		return defaultValue, nil
@@ -83,7 +106,7 @@ func (p Params) GetBool(name string, defaultValue bool) (bool, error) {
 	return val, nil
 }
 
-func (p Params) GetFloat32(name string, defaultValue float32) (float32, error) {
+func (p Params) Float32OrDefault(name string, defaultValue float32) (float32, error) {
 	valStr, ok := p[name]
 	if !ok {
 		return defaultValue, nil

@@ -42,7 +42,7 @@ var correctConfig = Config{
 	},
 	Nodes: map[string]Node{
 		"foo": {
-			Address: proto.ParseIP("FD00::1"),
+			IP: proto.ParseIP("FD00::1"),
 			Backends: map[string]Params{
 				"b1": {
 					"type": "dtls-dialer",
@@ -51,7 +51,7 @@ var correctConfig = Config{
 			},
 		},
 		"bar": {
-			Address: proto.ParseIP("FD00::2"),
+			IP: proto.ParseIP("FD00::2"),
 			Backends: map[string]Params{
 				"b1": {
 					"type": "dtls-listener",
@@ -60,7 +60,7 @@ var correctConfig = Config{
 			},
 		},
 		"baz": {
-			Address: proto.ParseIP("FD00::3"),
+			IP: proto.ParseIP("FD00::3"),
 			Backends: map[string]Params{
 				"b1": {
 					"type": "dtls-dialer",

@@ -46,20 +46,20 @@ func (t *SetConfig_UpdateConfig) GetMutationID() string {
 	return t.MutationID
 }
 
-type GetNetns_Netns struct {
+type ListNamespaces_Netns struct {
 	Name string `json:"name" graphql:"name"`
 	Pid  int    `json:"pid" graphql:"pid"`
 }
 
-func (t *GetNetns_Netns) GetName() string {
+func (t *ListNamespaces_Netns) GetName() string {
 	if t == nil {
-		t = &GetNetns_Netns{}
+		t = &ListNamespaces_Netns{}
 	}
 	return t.Name
 }
-func (t *GetNetns_Netns) GetPid() int {
+func (t *ListNamespaces_Netns) GetPid() int {
 	if t == nil {
-		t = &GetNetns_Netns{}
+		t = &ListNamespaces_Netns{}
 	}
 	return t.Pid
 }
@@ -96,28 +96,28 @@ func (t *GetStatus_Status_Global) GetSubnet() string {
 	return t.Subnet
 }
 
-type GetStatus_Status_Nodes_Conns struct {
+type GetStatus_Status_Nodes_Connections struct {
 	Cost   float64 `json:"cost" graphql:"cost"`
 	Subnet string  `json:"subnet" graphql:"subnet"`
 }
 
-func (t *GetStatus_Status_Nodes_Conns) GetCost() float64 {
+func (t *GetStatus_Status_Nodes_Connections) GetCost() float64 {
 	if t == nil {
-		t = &GetStatus_Status_Nodes_Conns{}
+		t = &GetStatus_Status_Nodes_Connections{}
 	}
 	return t.Cost
 }
-func (t *GetStatus_Status_Nodes_Conns) GetSubnet() string {
+func (t *GetStatus_Status_Nodes_Connections) GetSubnet() string {
 	if t == nil {
-		t = &GetStatus_Status_Nodes_Conns{}
+		t = &GetStatus_Status_Nodes_Connections{}
 	}
 	return t.Subnet
 }
 
 type GetStatus_Status_Nodes struct {
-	Addr  string                          `json:"addr" graphql:"addr"`
-	Conns []*GetStatus_Status_Nodes_Conns `json:"conns" graphql:"conns"`
-	Name  string                          `json:"name" graphql:"name"`
+	Addr        string                                `json:"addr" graphql:"addr"`
+	Connections []*GetStatus_Status_Nodes_Connections `json:"connections" graphql:"connections"`
+	Name        string                                `json:"name" graphql:"name"`
 }
 
 func (t *GetStatus_Status_Nodes) GetAddr() string {
@@ -126,11 +126,11 @@ func (t *GetStatus_Status_Nodes) GetAddr() string {
 	}
 	return t.Addr
 }
-func (t *GetStatus_Status_Nodes) GetConns() []*GetStatus_Status_Nodes_Conns {
+func (t *GetStatus_Status_Nodes) GetConnections() []*GetStatus_Status_Nodes_Connections {
 	if t == nil {
 		t = &GetStatus_Status_Nodes{}
 	}
-	return t.Conns
+	return t.Connections
 }
 func (t *GetStatus_Status_Nodes) GetName() string {
 	if t == nil {
@@ -285,13 +285,13 @@ func (t *SetConfig) GetUpdateConfig() *SetConfig_UpdateConfig {
 	return &t.UpdateConfig
 }
 
-type GetNetns struct {
-	Netns []*GetNetns_Netns `json:"netns" graphql:"netns"`
+type ListNamespaces struct {
+	Netns []*ListNamespaces_Netns `json:"netns" graphql:"netns"`
 }
 
-func (t *GetNetns) GetNetns() []*GetNetns_Netns {
+func (t *ListNamespaces) GetNetns() []*ListNamespaces_Netns {
 	if t == nil {
-		t = &GetNetns{}
+		t = &ListNamespaces{}
 	}
 	return t.Netns
 }
@@ -354,7 +354,7 @@ func (c *Client) SetConfig(ctx context.Context, input ConfigUpdateInput, interce
 	return &res, nil
 }
 
-const GetNetnsDocument = `query GetNetns ($name: String) {
+const ListNamespacesDocument = `query ListNamespaces ($name: String) {
 	netns(filter: {name:$name}) {
 		name
 		pid
@@ -362,13 +362,13 @@ const GetNetnsDocument = `query GetNetns ($name: String) {
 }
 `
 
-func (c *Client) GetNetns(ctx context.Context, name *string, interceptors ...clientv2.RequestInterceptor) (*GetNetns, error) {
+func (c *Client) ListNamespaces(ctx context.Context, name *string, interceptors ...clientv2.RequestInterceptor) (*ListNamespaces, error) {
 	vars := map[string]any{
 		"name": name,
 	}
 
-	var res GetNetns
-	if err := c.Client.Post(ctx, "GetNetns", GetNetnsDocument, &res, vars, interceptors...); err != nil {
+	var res ListNamespaces
+	if err := c.Client.Post(ctx, "ListNamespaces", ListNamespacesDocument, &res, vars, interceptors...); err != nil {
 		if c.Client.ParseDataWhenErrors {
 			return &res, err
 		}
@@ -392,7 +392,7 @@ const GetStatusDocument = `query GetStatus {
 		nodes {
 			name
 			addr
-			conns {
+			connections {
 				subnet
 				cost
 			}
@@ -431,8 +431,8 @@ func (c *Client) GetStatus(ctx context.Context, interceptors ...clientv2.Request
 }
 
 var DocumentOperationNames = map[string]string{
-	GetConfigDocument: "GetConfig",
-	SetConfigDocument: "SetConfig",
-	GetNetnsDocument:  "GetNetns",
-	GetStatusDocument: "GetStatus",
+	GetConfigDocument:      "GetConfig",
+	SetConfigDocument:      "SetConfig",
+	ListNamespacesDocument: "ListNamespaces",
+	GetStatusDocument:      "GetStatus",
 }

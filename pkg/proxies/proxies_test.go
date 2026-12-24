@@ -12,11 +12,11 @@ import (
 )
 
 type testNode struct {
-	proto.Netopus
+	Node
 	costs proto.RoutingCosts
 }
 
-func (n testNode) Addr() proto.IP                   { return proto.ParseIP("fd00::1") }
+func (n testNode) IP() proto.IP                     { return proto.ParseIP("fd00::1") }
 func (n testNode) RoutingCosts() proto.RoutingCosts { return n.costs }
 
 func TestCandidates(t *testing.T) {
@@ -25,12 +25,12 @@ func TestCandidates(t *testing.T) {
 	m := New(t.Context(), n, func() *config.Config { return cfg })
 	listen := config.Proxy{Label: "echo", Role: "listen", Network: "tcp"}
 	node := func(addr, network string) config.Node {
-		return config.Node{Address: proto.ParseIP(addr), Proxies: []config.Proxy{{Label: "echo", Role: "dial", Network: network}}}
+		return config.Node{IP: proto.ParseIP(addr), Proxies: []config.Proxy{{Label: "echo", Role: "dial", Network: network}}}
 	}
 	cfg.Nodes["one"] = node("fd00::2", "unix")
 	cfg.Nodes["two"] = node("fd00::3", "mesh-tcp")
 	cfg.Nodes["udp"] = node("fd00::1", "udp")
-	a, b := cfg.Nodes["one"].Address, cfg.Nodes["two"].Address
+	a, b := cfg.Nodes["one"].IP, cfg.Nodes["two"].IP
 	n.costs[a] = math.MaxFloat32
 	if c := m.candidates(listen); len(c) != 0 {
 		t.Fatalf("unreachable: %v", c)

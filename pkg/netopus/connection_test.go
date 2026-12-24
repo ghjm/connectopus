@@ -54,7 +54,7 @@ func newTestBackendPair() (*testBackendConn, *testBackendConn) {
 	return c1, c2
 }
 
-func (c *testBackendConn) MTU() int {
+func (c *testBackendConn) MTU() uint16 {
 	return 1500
 }
 
@@ -155,7 +155,7 @@ func (c *gatingReadConn) ReadMessage() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if proto.Msg(data).Type() == proto.MsgTypeRouteOOB {
+	if proto.Message(data).Type() == proto.MessageTypeRouteOOB {
 		select {
 		case <-c.gate:
 		case <-c.done:
@@ -177,7 +177,7 @@ func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond fun
 	t.Fatalf("timed out waiting for %s", desc)
 }
 
-func activeSessionOf(n *netopus, peer proto.IP) (active *protoSession, count int) {
+func activeSessionOf(n *Node, peer proto.IP) (active *protoSession, count int) {
 	n.peers.WorkWithReadOnly(func(peers map[proto.IP]*peerInfo) {
 		pi := peers[peer]
 		if pi != nil {
@@ -188,7 +188,7 @@ func activeSessionOf(n *netopus, peer proto.IP) (active *protoSession, count int
 	return
 }
 
-func sessionConnected(n *netopus, peer proto.IP) (*protoSession, bool) {
+func sessionConnected(n *Node, peer proto.IP) (*protoSession, bool) {
 	var sess *protoSession
 	n.sessionInfo.WorkWithReadOnly(func(si sessInfo) {
 		sess = si[peer]
@@ -202,7 +202,7 @@ func sessionConnected(n *netopus, peer proto.IP) (*protoSession, bool) {
 func TestRoutingOOBStaysOnOwningSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	n := &netopus{}
+	n := &Node{}
 	peer := proto.ParseIP("fd00::2")
 	owner := &protoSession{n: n, ctx: ctx, writeChan: make(chan writeRequest)}
 	replacement := &protoSession{n: n, ctx: ctx, writeChan: make(chan writeRequest)}
@@ -210,7 +210,7 @@ func TestRoutingOOBStaysOnOwningSession(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- owner.sendRoutingOOB(&proto.OOBMessage{DestAddr: peer})
+		done <- owner.sendRoutingOOB(ctx, &proto.OOBMessage{DestAddr: peer})
 	}()
 	select {
 	case req := <-owner.writeChan:
@@ -229,16 +229,14 @@ func TestDuplicateSessions(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	n1i, err := New(ctx, proto.ParseIP("FD00::1"), "n1", WithMTU(1400))
+	n1, err := New(ctx, proto.ParseIP("FD00::1"), "n1", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n2i, err := New(ctx, proto.ParseIP("FD00::2"), "n2", WithMTU(1400))
+	n2, err := New(ctx, proto.ParseIP("FD00::2"), "n2", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n1 := n1i.(*netopus)
-	n2 := n2i.(*netopus)
 	a1 := proto.ParseIP("FD00::1")
 	a2 := proto.ParseIP("FD00::2")
 	if err = backend_pair.RunPair(ctx, n1, n2, 1500); err != nil {
@@ -290,16 +288,14 @@ func TestDelayedInitNotCancelledByKeepalive(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	n1i, err := New(ctx, proto.ParseIP("FD00::1"), "n1", WithMTU(1400))
+	n1, err := New(ctx, proto.ParseIP("FD00::1"), "n1", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n2i, err := New(ctx, proto.ParseIP("FD00::2"), "n2", WithMTU(1400))
+	n2, err := New(ctx, proto.ParseIP("FD00::2"), "n2", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n1 := n1i.(*netopus)
-	n2 := n2i.(*netopus)
 	c1, c2 := newTestBackendPair()
 	delayed := &delayedWriteConn{
 		BackendConnection: c1,
@@ -319,16 +315,14 @@ func TestOOBHandshakeRequiredBeforeConnected(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	n1i, err := New(ctx, proto.ParseIP("FD00::1"), "n1", WithMTU(1400))
+	n1, err := New(ctx, proto.ParseIP("FD00::1"), "n1", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n2i, err := New(ctx, proto.ParseIP("FD00::2"), "n2", WithMTU(1400))
+	n2, err := New(ctx, proto.ParseIP("FD00::2"), "n2", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n1 := n1i.(*netopus)
-	n2 := n2i.(*netopus)
 	c1, c2 := newTestBackendPair()
 	gate := make(chan struct{})
 	gating := &gatingReadConn{
@@ -362,16 +356,14 @@ func TestMTUErrorDoesNotCancelSession(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	n1i, err := New(ctx, proto.ParseIP("FD00::1"), "n1", WithMTU(1400))
+	n1, err := New(ctx, proto.ParseIP("FD00::1"), "n1", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n2i, err := New(ctx, proto.ParseIP("FD00::2"), "n2", WithMTU(1400))
+	n2, err := New(ctx, proto.ParseIP("FD00::2"), "n2", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n1 := n1i.(*netopus)
-	n2 := n2i.(*netopus)
 	c1, c2 := newTestBackendPair()
 	reject := []byte("too-large")
 	wrapped := &rejectWriteConn{BackendConnection: c1, reject: reject}
@@ -397,7 +389,7 @@ func TestMTUErrorDoesNotCancelSession(t *testing.T) {
 }
 
 func TestSupersededActivationRejected(t *testing.T) {
-	n := &netopus{
+	n := &Node{
 		peers:       syncro.NewVar(make(map[proto.IP]*peerInfo)),
 		sessionInfo: syncro.NewVar(make(sessInfo)),
 	}
@@ -425,7 +417,7 @@ func TestSupersededActivationRejected(t *testing.T) {
 }
 
 func TestStartupDeadlines(t *testing.T) {
-	n := &netopus{addr: proto.ParseIP("FD00::1")}
+	n := &Node{addr: proto.ParseIP("FD00::1")}
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	p1 := &protoSession{
 		n: n, ctx: ctx1, cancel: cancel1, identified: false,
@@ -461,7 +453,7 @@ func TestOOBPacketConnPublicationGeneration(t *testing.T) {
 		activeGen: 2,
 		activeCtx: ctx,
 	}
-	pcOld := &OOBPacketConn{}
+	pcOld := &oobPacketConn{}
 	reply := make(chan bool, 1)
 	p.handleEvent(sessionEvent{kind: evtSetOOBPacketConn, gen: 1, pc: pcOld, reply: reply})
 	if <-reply {
@@ -470,7 +462,7 @@ func TestOOBPacketConnPublicationGeneration(t *testing.T) {
 	if p.oobRoutePacketConn.Get() != nil {
 		t.Fatal("old generation changed packet conn")
 	}
-	pcNew := &OOBPacketConn{}
+	pcNew := &oobPacketConn{}
 	reply = make(chan bool, 1)
 	p.handleEvent(sessionEvent{kind: evtSetOOBPacketConn, gen: 2, pc: pcNew, reply: reply})
 	if !<-reply || p.oobRoutePacketConn.Get() != pcNew {
@@ -494,39 +486,33 @@ func TestOOBPacketConnClosePortIdentityAndIncomingNonblocking(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	n, err := New(ctx, proto.ParseIP("FD00::1"), "n1", WithMTU(1400))
+	n, err := New(ctx, proto.ParseIP("FD00::1"), "n1", Options{MTU: 1400})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc1i, err := n.NewOOBPacketConn(ctx, 1234)
+	pc1, err := n.NewOOBPacketConn(ctx, 1234)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc1 := pc1i.(*OOBPacketConn)
 	if err = pc1.Close(); err != nil {
 		t.Fatal(err)
 	}
-	pc2i, err := n.NewOOBPacketConn(ctx, 1234)
+	pc2, err := n.NewOOBPacketConn(ctx, 1234)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc2 := pc2i.(*OOBPacketConn)
 	if err = pc1.Close(); err != nil {
 		t.Fatal(err)
 	}
-	portConn, ok := n.(*netopus).oobPorts.Get(1234)
+	portConn, ok := n.oobPorts.Get(1234)
 	if !ok || portConn != pc2 {
 		t.Fatal("old connection close removed reused port")
 	}
-	pc3, err := NewPacketConn(ctx, func(*proto.OOBMessage) error { return nil }, nil,
-		proto.ParseIP("FD00::1"), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc3 := newPacketConn(ctx, nil, n.IP(), 0)
 	done := make(chan struct{})
 	go func() {
 		for i := 0; i < inboundChanSize+10; i++ {
-			err := pc3.IncomingPacket(&proto.OOBMessage{})
+			err := pc3.deliverOOBMessage(&proto.OOBMessage{})
 			if i >= inboundChanSize && !errors.Is(err, ErrBusy) {
 				t.Errorf("expected ErrBusy after buffer fill, got %v", err)
 			}
@@ -536,6 +522,6 @@ func TestOOBPacketConnClosePortIdentityAndIncomingNonblocking(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("IncomingPacket blocked")
+		t.Fatal("deliverOOBMessage blocked")
 	}
 }

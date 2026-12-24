@@ -3,9 +3,9 @@
 package localui
 
 type AvailableNodesResult struct {
-	Node []string `json:"node"`
+	Nodes []string `json:"nodes"`
 }
 
 type SelectNodeResult struct {
-	MutationID string `json:"mutationID"`
+	MutationID string `json:"mutationId"`
 }

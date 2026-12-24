@@ -11,7 +11,7 @@ query GetStatus {
     nodes {
       name
       addr
-      conns {
+      connections {
         subnet
         cost
       }

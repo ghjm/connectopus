@@ -23,7 +23,7 @@ func TestProxyReconcile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	addr := proto.ParseIP("fd01::1")
-	n, err := netopus.New(ctx, addr, "local")
+	n, err := netopus.New(ctx, addr, "local", netopus.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestProxyReconcile(t *testing.T) {
 	manager := proxies.New(ctx, n, func() *config.Config { nc, _ := getNodeConfig(root.Config()); return nc.Config })
 	apply := func(entries ...config.Proxy) {
 		t.Helper()
-		nc := nodeConfig{identity: "local", Config: &config.Config{Nodes: map[string]config.Node{"local": {Address: addr, Proxies: entries}}}}
+		nc := nodeConfig{nodeName: "local", Config: &config.Config{Nodes: map[string]config.Node{"local": {IP: addr, Proxies: entries}}}}
 		component := nodeComponent(nc)
 		component.StartFn = func(ctx context.Context, _ *reconciler.RunningItem, done func()) (*nodeInstance, error) {
 			context.AfterFunc(ctx, done)

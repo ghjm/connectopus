@@ -27,9 +27,16 @@ const (
 	dialTimeout = 5 * time.Second
 )
 
+type Node interface {
+	netstack.UserStack
+	IP() proto.IP
+	RoutingCosts() proto.RoutingCosts
+	NewProxyStack(context.Context) (netstack.UserStack, error)
+}
+
 type Manager struct {
 	ctx       context.Context
-	node      proto.Netopus
+	node      Node
 	config    func() *config.Config
 	mu        sync.Mutex
 	endpoints map[*endpoint]struct{}
@@ -56,7 +63,7 @@ type Status struct {
 	Draining       bool
 }
 
-func New(ctx context.Context, node proto.Netopus, current func() *config.Config) *Manager {
+func New(ctx context.Context, node Node, current func() *config.Config) *Manager {
 	return &Manager{ctx: ctx, node: node, config: current, endpoints: make(map[*endpoint]struct{})}
 }
 
@@ -75,8 +82,8 @@ func (m *Manager) candidates(p config.Proxy) []candidate {
 	}
 	costs := m.node.RoutingCosts()
 	for name, node := range cfg.Nodes {
-		cost, ok := costs[node.Address]
-		if node.Address == m.node.Addr() {
+		cost, ok := costs[node.IP]
+		if node.IP == m.node.IP() {
 			cost = 0
 		} else if !ok || cost >= math.MaxFloat32 {
 			continue
@@ -86,8 +93,8 @@ func (m *Manager) candidates(p config.Proxy) []candidate {
 				continue
 			}
 			// Rendezvous hashing keeps ties stable across config order changes.
-			hash := sha256.Sum256([]byte(string(m.node.Addr()) + p.Label + string(node.Address)))
-			result = append(result, candidate{name, node.Address, cost, binary.BigEndian.Uint64(hash[:])})
+			hash := sha256.Sum256([]byte(string(m.node.IP()) + p.Label + string(node.IP)))
+			result = append(result, candidate{name, node.IP, cost, binary.BigEndian.Uint64(hash[:])})
 		}
 	}
 	slices.SortFunc(result, func(a, b candidate) int {
@@ -129,7 +136,7 @@ func (m *Manager) startTransport() (*transport, error) {
 		cancel()
 		return nil, err
 	}
-	udp, err := stack.DialUDP(proxyPort, nil, 0)
+	udp, err := stack.DialUDP(proxyPort, "", 0)
 	if err != nil {
 		_ = li.Close()
 		cancel()
@@ -204,7 +211,7 @@ func (m *Manager) hasListener(source proto.IP, label string, udp bool) bool {
 		return false
 	}
 	for _, node := range cfg.Nodes {
-		if node.Address != source {
+		if node.IP != source {
 			continue
 		}
 		for _, p := range node.Proxies {
@@ -265,7 +272,7 @@ func (m *Manager) bind(ctx context.Context, e *endpoint) (func() error, error) {
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			conn, err = m.node.DialUDP(a.Port(), nil, 0)
+			conn, err = m.node.DialUDP(a.Port(), "", 0)
 		} else {
 			conn, err = (&net.ListenConfig{}).ListenPacket(ctx, "udp", e.Address)
 		}
@@ -303,9 +310,9 @@ func (m *Manager) dial(ctx context.Context, p config.Proxy) (net.Conn, error) {
 			return nil, err
 		}
 		if p.Datagram() {
-			return m.node.DialUDP(0, addr.Addr().AsSlice(), addr.Port())
+			return m.node.DialUDP(0, proto.IP(addr.Addr().AsSlice()), addr.Port())
 		}
-		return m.node.DialContextTCP(ctx, addr.Addr().AsSlice(), addr.Port())
+		return m.node.DialContextTCP(ctx, proto.IP(addr.Addr().AsSlice()), addr.Port())
 	}
 	return nil, fmt.Errorf("unsupported proxy network %q", p.Network)
 }

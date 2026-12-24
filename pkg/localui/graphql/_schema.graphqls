@@ -7,9 +7,9 @@ type Mutation {
 }
 
 type AvailableNodesResult {
-  node: [String!]!
+  nodes: [String!]!
 }
 
 type SelectNodeResult {
-  mutationID: ID!
+  mutationId: ID!
 }

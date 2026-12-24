@@ -17,7 +17,7 @@ const statusQuery = `{
     nodes {
       name
       addr
-      conns {
+      connections {
         subnet
         cost
       }
@@ -75,7 +75,7 @@ interface IStatusData {
     nodes: Array<{
       name: string;
       addr: string;
-      conns: Array<{ subnet: string; cost: number }>;
+      connections: Array<{ subnet: string; cost: number }>;
     }>;
   };
 }
@@ -88,7 +88,7 @@ const buildElements = (data: IStatusData | undefined): Record<string, unknown>[]
   const nodeNames: Record<string, string> = {};
   for (const node of data.status.nodes) {
     nodeNames[node.addr] = node.name;
-    nodes[node.addr] = node.conns.map((conn) => ({
+    nodes[node.addr] = node.connections.map((conn) => ({
       addr: conn.subnet.replace(/\/128$/, ''),
       cost: conn.cost,
     }));

@@ -1,7 +1,6 @@
 package cpctl
 
 import (
-	"bytes"
 	"context"
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/ghjm/connectopus/pkg/config"
@@ -9,18 +8,18 @@ import (
 	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/connectopus/pkg/proxies"
 	"github.com/google/uuid"
-	"gopkg.in/yaml.v3"
+
 	"slices"
 	"time"
 )
 
 type Resolver struct {
 	GetProxyStatus      func() []proxies.Status
-	GetConfig           func() *config.Config
-	GetNetopus          func() proto.Netopus
+	GetConfig           func() (*config.Config, proto.SignedConfig)
+	GetStatus           func() *proto.Status
 	GetNsReg            func() *netns.Registry
 	GetReconcilerStatus func() error
-	UpdateNodeConfig    func([]byte, []byte) error
+	UpdateNodeConfig    func(proto.SignedConfig) error
 }
 
 func (r *Resolver) Query() QueryResolver {
@@ -48,11 +47,11 @@ func (r *Resolver) Netns(_ context.Context, filter *NetnsFilter) ([]*NetnsResult
 }
 
 func (r *Resolver) Status(ctx context.Context) (*Status, error) {
-	c := r.GetConfig()
-	ns := r.GetNetopus().Status()
+	c, _ := r.GetConfig()
+	ns := r.GetStatus()
 	stat := &Status{
 		Name: ns.Name,
-		Addr: ns.Addr.String(),
+		Addr: ns.IP.String(),
 		Global: &StatusGlobal{
 			Domain:            c.Global.Domain,
 			Subnet:            c.Global.Subnet.String(),
@@ -62,20 +61,20 @@ func (r *Resolver) Status(ctx context.Context) (*Status, error) {
 	for _, key := range c.Global.AuthorizedKeys {
 		stat.Global.AuthorizedKeys = append(stat.Global.AuthorizedKeys, key.String())
 	}
-	for routerNode, routerRoutes := range ns.RouterNodes {
+	for routerNode, routerRoutes := range ns.RoutingNodes {
 		rn := &StatusNode{
-			Addr:  routerNode,
-			Name:  ns.AddrToName[routerNode],
-			Conns: nil,
+			Addr:        routerNode.String(),
+			Name:        ns.IPToName[routerNode],
+			Connections: make([]*StatusNodeConnection, 0, len(routerRoutes)),
 		}
-		rn.Conns = make([]*StatusNodeConn, 0)
+
 		for node, cost := range routerRoutes {
-			rn.Conns = append(rn.Conns, &StatusNodeConn{
-				Subnet: node,
+			rn.Connections = append(rn.Connections, &StatusNodeConnection{
+				Subnet: node.String(),
 				Cost:   float64(cost),
 			})
 		}
-		slices.SortFunc(rn.Conns, func(a, b *StatusNodeConn) int {
+		slices.SortFunc(rn.Connections, func(a, b *StatusNodeConnection) int {
 			if a.Subnet < b.Subnet {
 				return -1
 			}
@@ -97,7 +96,7 @@ func (r *Resolver) Status(ctx context.Context) (*Status, error) {
 	})
 	for sessAddr, sessStatus := range ns.Sessions {
 		stat.Sessions = append(stat.Sessions, &StatusSession{
-			Addr:      sessAddr,
+			Addr:      sessAddr.String(),
 			Connected: sessStatus.Connected,
 			ConnStart: sessStatus.ConnStart.Format(time.RFC3339),
 		})
@@ -124,21 +123,12 @@ func (r *Resolver) Mutation() MutationResolver {
 }
 
 func (r *Resolver) Config(_ context.Context) (*ConfigResult, error) {
-	cfg := r.GetConfig()
-	var yamlCfg bytes.Buffer
-	yamlEncoder := yaml.NewEncoder(&yamlCfg)
-	yamlEncoder.SetIndent(2)
-	err := yamlEncoder.Encode(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return &ConfigResult{
-		Yaml: yamlCfg.String(),
-	}, nil
+	_, signed := r.GetConfig()
+	return &ConfigResult{Yaml: string(signed.YAML), Signature: string(signed.Signature)}, nil
 }
 
 func (r *Resolver) UpdateConfig(_ context.Context, config ConfigUpdateInput) (*ConfigUpdateResult, error) {
-	err := r.UpdateNodeConfig([]byte(config.Yaml), []byte(config.Signature))
+	err := r.UpdateNodeConfig(proto.SignedConfig{YAML: []byte(config.Yaml), Signature: []byte(config.Signature)})
 	if err != nil {
 		return nil, err
 	}

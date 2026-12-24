@@ -10,7 +10,7 @@ type fakeBackendConn struct {
 	closed chan struct{}
 }
 
-func (c *fakeBackendConn) MTU() int                         { return 1500 }
+func (c *fakeBackendConn) MTU() uint16                      { return 1500 }
 func (c *fakeBackendConn) WriteMessage([]byte) error        { return nil }
 func (c *fakeBackendConn) ReadMessage() ([]byte, error)     { return nil, nil }
 func (c *fakeBackendConn) Close() error                     { close(c.closed); return nil }

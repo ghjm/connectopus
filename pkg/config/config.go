@@ -23,14 +23,14 @@ type Global struct {
 }
 
 type Node struct {
-	Address    proto.IP             `yaml:"address"`
+	IP         proto.IP             `yaml:"address"`
 	Backends   map[string]Params    `yaml:"backends,omitempty"`
 	Services   map[string]Service   `yaml:"services,omitempty"`
 	Proxies    []Proxy              `yaml:"proxies,omitempty"`
-	TunDevs    map[string]TunDev    `yaml:"tun_devs,omitempty"`
+	Tunnels    map[string]Tunnel    `yaml:"tun_devs,omitempty"`
 	Namespaces map[string]Namespace `yaml:"namespaces,omitempty"`
-	Cpctl      Cpctl                `yaml:"cpctl,omitempty"`
-	Dns        Dns                  `yaml:"dns,omitempty"`
+	CPCTL      CPCTL                `yaml:"cpctl,omitempty"`
+	DNS        DNS                  `yaml:"dns,omitempty"`
 }
 
 type Service struct {
@@ -45,14 +45,14 @@ type Proxy struct {
 	Address string `yaml:"address"`
 }
 
-type TunDev struct {
+type Tunnel struct {
 	DeviceName string   `yaml:"device"`
-	Address    proto.IP `yaml:"address"`
+	IP         proto.IP `yaml:"address"`
 	Cost       float32  `yaml:"cost,omitempty"`
 }
 
 type Namespace struct {
-	Address  proto.IP                    `yaml:"address"`
+	IP       proto.IP                    `yaml:"address"`
 	Cost     float32                     `yaml:"cost,omitempty"`
 	Services map[string]NamespaceService `yaml:"services,omitempty"`
 }
@@ -61,17 +61,17 @@ type NamespaceService struct {
 	Command string `yaml:"command"`
 }
 
-type Cpctl struct {
+type CPCTL struct {
 	SocketFile string `yaml:"socket_file,omitempty"`
 	NoSocket   bool   `yaml:"no_socket,omitempty"`
 	Port       int    `yaml:"port,omitempty"`
 }
 
-type Dns struct {
+type DNS struct {
 	Disable bool `yaml:"disable,omitempty"`
 }
 
-func ExpandFilename(nodeID, filename string) (string, error) {
+func ExpandFilename(nodeName, filename string) (string, error) {
 	if path.IsAbs(filename) {
 		return filename, nil
 	}
@@ -82,17 +82,17 @@ func ExpandFilename(nodeID, filename string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path.Join(ucd, "connectopus", nodeID, filename), nil
+	return path.Join(ucd, "connectopus", nodeName, filename), nil
 }
 
-func FindDataDirs(identity string) ([]string, error) {
+func FindDataDirs(nodeName string) ([]string, error) {
 	ucd, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}
 	basePath := path.Join(ucd, "connectopus")
-	if identity != "" {
-		dirName := path.Join(basePath, identity)
+	if nodeName != "" {
+		dirName := path.Join(basePath, nodeName)
 		_, err = os.Stat(dirName)
 		if err != nil {
 			return nil, fmt.Errorf("could not open data dir: %w", err)

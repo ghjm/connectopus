@@ -14,7 +14,7 @@ import (
 type pairBackend struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
-	mtu           int
+	mtu           uint16
 	readChan      chan []byte
 	readDeadline  syncro.Var[time.Time]
 	sendChan      chan []byte
@@ -22,12 +22,12 @@ type pairBackend struct {
 	isServer      bool
 }
 
-func (b *pairBackend) MTU() int {
+func (b *pairBackend) MTU() uint16 {
 	return b.mtu
 }
 
 func (b *pairBackend) WriteMessage(data []byte) error {
-	if len(data) > b.mtu {
+	if len(data) > int(b.mtu) {
 		return fmt.Errorf("exceeds MTU")
 	}
 	wd := b.writeDeadline.Get()
@@ -85,7 +85,7 @@ func (b *pairBackend) IsServer() bool {
 	return b.isServer
 }
 
-func RunPair(ctx context.Context, pr1 backends.ProtocolRunner, pr2 backends.ProtocolRunner, mtu int) error {
+func RunPair(ctx context.Context, pr1 backends.ProtocolRunner, pr2 backends.ProtocolRunner, mtu uint16) error {
 	go func() {
 		for {
 			if ctx.Err() != nil {

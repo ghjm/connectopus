@@ -8,7 +8,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	"go.uber.org/goleak"
 	"io"
-	"net"
 	"os"
 	"runtime"
 	"sync"
@@ -29,7 +28,7 @@ type ConnSpec struct {
 }
 
 // MakeMesh constructs Netopus instances and backends, according to a spec
-func MakeMesh(ctx context.Context, meshSpec map[string]NodeSpec) (map[string]*netopus, error) {
+func MakeMesh(ctx context.Context, meshSpec map[string]NodeSpec) (map[string]*Node, error) {
 	connections := make([]ConnSpec, 0)
 	for node, spec := range meshSpec {
 		for _, conn := range spec.Conns {
@@ -59,7 +58,7 @@ func MakeMesh(ctx context.Context, meshSpec map[string]NodeSpec) (map[string]*ne
 			}
 		}
 	}
-	mesh := make(map[string]*netopus)
+	mesh := make(map[string]*Node)
 	usedAddrs := make(map[string]struct{})
 	for node, spec := range meshSpec {
 		addrStr := spec.Address.String()
@@ -68,11 +67,11 @@ func MakeMesh(ctx context.Context, meshSpec map[string]NodeSpec) (map[string]*ne
 			return nil, fmt.Errorf("duplicate address in spec")
 		}
 		usedAddrs[addrStr] = struct{}{}
-		n, err := New(ctx, spec.Address, "test", WithMTU(1400))
+		n, err := New(ctx, spec.Address, "test", Options{MTU: 1400})
 		if err != nil {
 			return nil, err
 		}
-		mesh[node] = n.(*netopus)
+		mesh[node] = n
 	}
 	for _, conn := range connections {
 		err := backend_pair.RunPair(ctx, mesh[conn.N1], mesh[conn.N2], 1500)
@@ -123,7 +122,7 @@ func MakeMesh(ctx context.Context, meshSpec map[string]NodeSpec) (map[string]*ne
 	return mesh, nil
 }
 
-func stackTest(ctx context.Context, t *testing.T, spec map[string]NodeSpec, mesh map[string]*netopus) {
+func stackTest(ctx context.Context, t *testing.T, spec map[string]NodeSpec, mesh map[string]*Node) {
 	server := mesh["server"]
 	serverAddr := spec["server"].Address
 	client := mesh["client"]
@@ -155,7 +154,7 @@ func stackTest(ctx context.Context, t *testing.T, spec map[string]NodeSpec, mesh
 	}()
 
 	// Start UDP listener
-	ulc, err := server.DialUDP(2345, nil, 0)
+	ulc, err := server.DialUDP(2345, "", 0)
 	if err != nil {
 		t.Fatalf("UDP listener error: %s", err)
 	}
@@ -206,7 +205,7 @@ func stackTest(ctx context.Context, t *testing.T, spec map[string]NodeSpec, mesh
 			defer func() {
 				wg.Done()
 			}()
-			c, err := client.DialContextTCP(ctx, net.IP(serverAddr), 1234)
+			c, err := client.DialContextTCP(ctx, serverAddr, 1234)
 			if ctx.Err() != nil {
 				return
 			}
@@ -240,7 +239,7 @@ func stackTest(ctx context.Context, t *testing.T, spec map[string]NodeSpec, mesh
 			defer func() {
 				wg.Done()
 			}()
-			udc, err := client.DialUDP(0, net.IP(serverAddr), 2345)
+			udc, err := client.DialUDP(0, serverAddr, 2345)
 			if ctx.Err() != nil {
 				return
 			}
@@ -289,7 +288,7 @@ func stackTest(ctx context.Context, t *testing.T, spec map[string]NodeSpec, mesh
 }
 
 func runTest(t *testing.T, spec map[string]NodeSpec,
-	tests ...func(context.Context, *testing.T, map[string]NodeSpec, map[string]*netopus)) {
+	tests ...func(context.Context, *testing.T, map[string]NodeSpec, map[string]*Node)) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	mesh, err := MakeMesh(ctx, spec)
@@ -351,4 +350,28 @@ func TestNetopus(t *testing.T) {
 		"E":      {proto.ParseIP("FD00::7"), []string{"C", "F"}},
 		"F":      {proto.ParseIP("FD00::8"), []string{"D", "E", "client"}},
 	}, stackTest)
+}
+
+func TestNodeNamesAndRoutes(t *testing.T) {
+	n, err := New(t.Context(), proto.ParseIP("fd00::1"), "local", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.MTU() != 1500 || n.LookupIP("local") != n.IP() || n.LookupName(n.IP()) != "local" {
+		t.Fatal("unexpected node defaults or identity")
+	}
+	ip := proto.ParseIP("fd00::2")
+	n.AddExternalName("peer", ip)
+	n.AddExternalRoute(proto.ExternalRoute{Name: "peer", Subnet: proto.NewHostOnlySubnet(ip), SendPacket: func([]byte) error { return nil }})
+	if n.LookupIP("peer") != ip || n.LookupName(ip) != "peer" {
+		t.Fatal("external lookup failed")
+	}
+	if route, ok := n.externalRoutes.Get("peer"); !ok || route.cost != 1 {
+		t.Fatal("expected default route cost")
+	}
+	n.RemoveExternalRoute("peer")
+	n.RemoveExternalName("peer")
+	if _, ok := n.externalRoutes.Get("peer"); ok || n.LookupIP("peer") != "" || n.LookupName(ip) != "" {
+		t.Fatal("external route or name survived removal")
+	}
 }

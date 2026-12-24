@@ -23,7 +23,6 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh/agent"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path"
@@ -59,7 +58,7 @@ var rootCmd = &cobra.Command{
 }
 
 // Init Command
-var identity string
+var nodeName string
 var dataDir string
 var keyFile string
 var keyText string
@@ -147,8 +146,8 @@ var initCmd = &cobra.Command{
 					LastUpdated:    time.Time{},
 				},
 				Nodes: map[string]config.Node{
-					identity: {
-						Address:  parsedIP,
+					nodeName: {
+						IP:       parsedIP,
 						Backends: backends,
 					},
 				},
@@ -179,7 +178,7 @@ var initCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("error finding user config directory: %w", err)
 			}
-			dataDir = path.Join(ucd, "connectopus", identity)
+			dataDir = path.Join(ucd, "connectopus", nodeName)
 		}
 		_, err = os.Stat(dataDir)
 		if err == nil {
@@ -196,17 +195,15 @@ var initCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("error creating data dir: %w", err)
 		}
-		var newCfgData []byte
-		var sig []byte
-		newCfgData, sig, err = connectopus.SignConfig(keyFile, keyText, newCfg, configFilename != "")
+		signed, err := connectopus.SignConfig(keyFile, keyText, newCfg, configFilename != "")
 		if err != nil {
 			return fmt.Errorf("error signing config data: %w", err)
 		}
-		err = os.WriteFile(path.Join(dataDir, "config.yml"), newCfgData, 0600)
+		err = os.WriteFile(path.Join(dataDir, "config.yml"), signed.YAML, 0600)
 		if err != nil {
 			return fmt.Errorf("error writing config file: %w", err)
 		}
-		err = os.WriteFile(path.Join(dataDir, "config.sig"), sig, 0600)
+		err = os.WriteFile(path.Join(dataDir, "config.sig"), signed.Signature, 0600)
 		if err != nil {
 			return fmt.Errorf("error writing config signature: %w", err)
 		}
@@ -243,12 +240,12 @@ var nodeCmd = &cobra.Command{
 		ctx, cancel := context.WithCancel(context.Background())
 		exit_handler.AddExitFunc(cancel)
 
-		_, err := connectopus.RunNode(ctx, dataDir, identity)
+		_, err := connectopus.RunNode(ctx, dataDir, nodeName)
 		if err != nil {
 			return err
 		}
 
-		log.Infof("node %s started", identity)
+		log.Infof("node %s started", nodeName)
 		<-ctx.Done()
 		return nil
 	},
@@ -341,7 +338,7 @@ var getConfigCmd = &cobra.Command{
 	Short:   "Retrieve the running configuration and save it as YAML",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := cpctl.NewTokenAndSocketClient(socketFile, socketNode, keyFile, keyText, "", proxyTo)
+		client, err := newClient(proxyTo)
 		if err != nil {
 			return err
 		}
@@ -370,7 +367,7 @@ var setConfigCmd = &cobra.Command{
 	Short:   "Update the running configuration from a file or stdin",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := cpctl.NewTokenAndSocketClient(socketFile, socketNode, keyFile, keyText, "", proxyTo)
+		client, err := newClient(proxyTo)
 		if err != nil {
 			return err
 		}
@@ -407,15 +404,13 @@ var setConfigCmd = &cobra.Command{
 			}
 			newCfg.Global.AuthorizedKeys = append(newCfg.Global.AuthorizedKeys, oldCfg.Global.AuthorizedKeys...)
 		}
-		var newCfgData []byte
-		var sig []byte
-		newCfgData, sig, err = connectopus.SignConfig(keyFile, keyText, newCfg, true)
+		signed, err := connectopus.SignConfig(keyFile, keyText, newCfg, true)
 		if err != nil {
 			return fmt.Errorf("error signing config data: %w", err)
 		}
 		_, err = client.SetConfig(context.Background(), cpctl.ConfigUpdateInput{
-			Yaml:      string(newCfgData),
-			Signature: string(sig),
+			Yaml:      string(signed.YAML),
+			Signature: string(signed.Signature),
 		})
 		if err != nil {
 			return err
@@ -430,7 +425,7 @@ var editConfigCmd = &cobra.Command{
 	Short: "Edit the running configuration",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := cpctl.NewTokenAndSocketClient(socketFile, socketNode, keyFile, keyText, "", proxyTo)
+		client, err := newClient(proxyTo)
 		if err != nil {
 			return fmt.Errorf("error opening socket client: %w", err)
 		}
@@ -482,15 +477,13 @@ var editConfigCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("error parsing new config yaml: %w", err)
 		}
-		var newCfgData []byte
-		var sig []byte
-		newCfgData, sig, err = connectopus.SignConfig(keyFile, keyText, cfg, true)
+		signed, err := connectopus.SignConfig(keyFile, keyText, cfg, true)
 		if err != nil {
 			return fmt.Errorf("error signing new config: %w", err)
 		}
 		_, err = client.SetConfig(context.Background(), cpctl.ConfigUpdateInput{
-			Yaml:      string(newCfgData),
-			Signature: string(sig),
+			Yaml:      string(signed.YAML),
+			Signature: string(signed.Signature),
 		})
 		if err != nil {
 			return fmt.Errorf("error updating config: %w", err)
@@ -532,7 +525,7 @@ var statusCmd = &cobra.Command{
 	Short: "Get status",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := cpctl.NewTokenAndSocketClient(socketFile, socketNode, keyFile, keyText, "", proxyTo)
+		client, err := newClient(proxyTo)
 		if err != nil {
 			return err
 		}
@@ -633,7 +626,7 @@ var statusCmd = &cobra.Command{
 			})
 			for _, node := range status.Status.Nodes {
 				if node != nil {
-					slices.SortFunc(node.Conns, func(a, b *cpctl.GetStatus_Status_Nodes_Conns) int {
+					slices.SortFunc(node.Connections, func(a, b *cpctl.GetStatus_Status_Nodes_Connections) int {
 						switch {
 						case b == nil:
 							return -1
@@ -649,7 +642,7 @@ var statusCmd = &cobra.Command{
 						return 0
 					})
 					peerList := make([]string, 0)
-					for _, p := range node.Conns {
+					for _, p := range node.Connections {
 						peerList = append(peerList, fmt.Sprintf("%s (%.2f)", formatNode(p.Subnet, nodeNames), p.Cost))
 					}
 					fmt.Printf("    %s --> %s\n", formatNode(node.Addr, nodeNames), strings.Join(peerList, ", "))
@@ -667,7 +660,7 @@ var nsenterCmd = &cobra.Command{
 	Short: "Run a command within a network namespace",
 	Args:  cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := cpctl.NewTokenAndSocketClient(socketFile, socketNode, keyFile, keyText, "", "")
+		client, err := newClient("")
 		if err != nil {
 			return err
 		}
@@ -675,8 +668,8 @@ var nsenterCmd = &cobra.Command{
 		if namespaceName == "" {
 			nsName = nil
 		}
-		var list *cpctl.GetNetns
-		list, err = client.GetNetns(context.Background(), nsName)
+		var list *cpctl.ListNamespaces
+		list, err = client.ListNamespaces(context.Background(), nsName)
 		if err != nil {
 			return err
 		}
@@ -754,15 +747,15 @@ var setupTunnelCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("error reading config file: %w", err)
 		}
-		node, ok := config.Nodes[identity]
+		node, ok := config.Nodes[nodeName]
 		if !ok {
 			return fmt.Errorf("no such node in config file")
 		}
 		mtu := netopus.LeastMTU(node, 1500)
 		if check {
-			for name, tunDev := range node.TunDevs {
-				_, err := tun.SetupLink(tunDev.DeviceName, net.IP(tunDev.Address), config.Global.Subnet.AsIPNet(),
-					mtu, tun.WithCheck())
+			for name, tunDev := range node.Tunnels {
+				_, err := tun.SetupLink(tunDev.DeviceName, tunDev.IP, config.Global.Subnet,
+					mtu, tun.Options{Check: true})
 				if err != nil {
 					return fmt.Errorf("check failed for %s: %w", name, err)
 				}
@@ -793,9 +786,9 @@ var setupTunnelCmd = &cobra.Command{
 				uid = os.Getgid()
 			}
 		}
-		for name, tunDev := range node.TunDevs {
-			_, err := tun.SetupLink(tunDev.DeviceName, net.IP(tunDev.Address), config.Global.Subnet.AsIPNet(),
-				mtu, tun.WithUidGid(uint(uid), uint(gid)), tun.WithPersist())
+		for name, tunDev := range node.Tunnels {
+			_, err := tun.SetupLink(tunDev.DeviceName, tunDev.IP, config.Global.Subnet,
+				mtu, tun.Options{SetUser: true, UID: uint(uid), GID: uint(gid), Persist: true})
 			if err != nil {
 				return fmt.Errorf("error setting up %s: %w", name, err)
 			}
@@ -811,6 +804,16 @@ func abbreviateKey(keyStr string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%s [...] %s", key.Type(), key.Comment), nil
+}
+
+func newClient(proxyTo string) (*cpctl.Client, error) {
+	return cpctl.NewTokenAndSocketClient(cpctl.ClientOptions{
+		SocketFile: socketFile,
+		SocketNode: socketNode,
+		KeyFile:    keyFile,
+		KeyText:    keyText,
+		ProxyTo:    proxyTo,
+	})
 }
 
 func formatNode(addr string, nodeNames map[string]string) string {
@@ -856,7 +859,7 @@ func main() {
 
 	configCmd.AddCommand(getConfigCmd, setConfigCmd, editConfigCmd)
 
-	initCmd.Flags().StringVar(&identity, "id", "", "Node ID (required)")
+	initCmd.Flags().StringVar(&nodeName, "id", "", "Node name (required)")
 	_ = initCmd.MarkFlagRequired("id")
 	initCmd.Flags().StringVar(&dataDir, "datadir", "", "Data dir override")
 	initCmd.Flags().StringVar(&keyText, "text", "", "Text to search for in SSH keys from agent")
@@ -870,7 +873,7 @@ func main() {
 	initCmd.Flags().BoolVar(&initRun, "run", false, "run node after initializing")
 	initCmd.Flags().StringVar(&logLevel, "log-level", "", "Set log level (error/warning/info/debug)")
 
-	nodeCmd.Flags().StringVar(&identity, "id", "", "Node ID (required)")
+	nodeCmd.Flags().StringVar(&nodeName, "id", "", "Node name (required)")
 	_ = nodeCmd.MarkFlagRequired("id")
 	nodeCmd.Flags().StringVar(&dataDir, "datadir", "", "Data dir override")
 	nodeCmd.Flags().StringVar(&logLevel, "log-level", "", "Set log level (error/warning/info/debug)")
@@ -929,7 +932,7 @@ func main() {
 
 	setupTunnelCmd.Flags().StringVar(&configFilename, "config", "", "Config file name (required)")
 	_ = setupTunnelCmd.MarkFlagRequired("config")
-	setupTunnelCmd.Flags().StringVar(&identity, "id", "", "Node ID (required)")
+	setupTunnelCmd.Flags().StringVar(&nodeName, "id", "", "Node name (required)")
 	_ = setupTunnelCmd.MarkFlagRequired("id")
 	setupTunnelCmd.Flags().IntVar(&uid, "uid", -1, "User ID who will own the tunnel")
 	setupTunnelCmd.Flags().IntVar(&gid, "gid", -1, "Group ID who will own the tunnel")

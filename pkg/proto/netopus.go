@@ -2,34 +2,23 @@ package proto
 
 import (
 	"context"
-	"github.com/ghjm/connectopus/pkg/backends"
-	"github.com/ghjm/connectopus/pkg/netstack"
 	"net"
 	"strconv"
 	"time"
 )
 
-// Netopus is the aggregate interface providing all the functionality of a netopus instance
-type Netopus interface {
-	backends.ProtocolRunner
-	netstack.UserStack
-	ExternalRouter
-	OOBConnector
-	NameService
-	NewProxyStack(context.Context) (netstack.UserStack, error)
-	RoutingCosts() RoutingCosts
-	ConfigUpdater
-	Status() *Status
-	MTU() uint16
-	Addr() IP
+type ExternalRoute struct {
+	Name       string
+	Subnet     Subnet
+	Cost       float32
+	SendPacket func(packet []byte) error
 }
 
 // ExternalRouter is a device that can accept and send packets to external routes
 type ExternalRouter interface {
-	// AddExternalRoute adds an external route.  When packets arrive for this destination, outgoingPacketFunc will be called.
-	AddExternalRoute(string, Subnet, float32, func([]byte) error)
-	// DelExternalRoute removes a previously added external route.  If the route does not exist, this has no effect.
-	DelExternalRoute(string)
+	AddExternalRoute(route ExternalRoute)
+	// RemoveExternalRoute removes a previously added external route.  If the route does not exist, this has no effect.
+	RemoveExternalRoute(string)
 	// SendPacket routes and sends a packet
 	SendPacket(packet []byte) error
 	// SubscribeUpdates returns a channel that will be sent to whenever the routing policy changes
@@ -40,24 +29,34 @@ type ExternalRouter interface {
 
 // NameService is a service that can map names to IP addresses
 type NameService interface {
-	// LookupName returns the IP for a name, with the IP being zero length if it is unknown.
-	LookupName(string) IP
-	// LookupIP returns the name for an IP, or the empty string if it is unknown.
-	LookupIP(IP) string
+	// LookupIP returns the IP for a name, with the IP being zero length if it is unknown.
+	LookupIP(string) IP
+	// LookupName returns the name for an IP, or the empty string if it is unknown.
+	LookupName(IP) string
 	// AddExternalName adds an external name and associated IP address.
 	AddExternalName(string, IP)
-	// DelExternalName deletes a previous added external name.
-	DelExternalName(string)
+	// RemoveExternalName deletes a previous added external name.
+	RemoveExternalName(string)
+}
+
+type SignedConfig struct {
+	YAML      []byte
+	Signature []byte
+}
+
+type ConfigUpdate struct {
+	SignedConfig
+	Version time.Time
 }
 
 // ConfigUpdater is a service that can update configurations
 type ConfigUpdater interface {
-	UpdateConfig([]byte, []byte, time.Time)
+	UpdateConfig(update ConfigUpdate)
 	WaitForConfigConvergence(context.Context) error
 }
 
 type OOBAddr struct {
-	Host IP
+	IP   IP
 	Port uint16
 }
 
@@ -66,7 +65,7 @@ func (a OOBAddr) Network() string {
 }
 
 func (a OOBAddr) String() string {
-	return net.JoinHostPort(a.Host.String(), strconv.Itoa(int(a.Port)))
+	return net.JoinHostPort(a.IP.String(), strconv.Itoa(int(a.Port)))
 }
 
 type OOBConnector interface {
@@ -77,12 +76,12 @@ type OOBConnector interface {
 
 // Status is returned by netopus.Status()
 type Status struct {
-	Name        string
-	Addr        IP
-	NameToAddr  map[string]string
-	AddrToName  map[string]string
-	RouterNodes map[string]map[string]float32
-	Sessions    map[string]SessionStatus
+	Name         string
+	IP           IP
+	NameToIP     map[string]IP
+	IPToName     map[IP]string
+	RoutingNodes RoutingNodes
+	Sessions     map[IP]SessionStatus
 }
 
 // SessionStatus represents the status of a single session

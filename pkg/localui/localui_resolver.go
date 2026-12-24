@@ -23,7 +23,7 @@ func (r *Resolver) AvailableNodes(_ context.Context) (*AvailableNodesResult, err
 	if err != nil {
 		return nil, err
 	}
-	return &AvailableNodesResult{Node: nodes}, nil
+	return &AvailableNodesResult{Nodes: nodes}, nil
 }
 
 func (r *Resolver) SelectNode(_ context.Context, node string) (*SelectNodeResult, error) {

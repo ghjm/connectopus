@@ -9,31 +9,31 @@ import (
 
 // Data structures for the Netopus wire protocol
 
-// Msg is the type of a single Netopus protocol datagram
-type Msg []byte
+// Message is the type of a single Netopus protocol datagram
+type Message []byte
 
 type ProxyPacket []byte
 
-// MsgType enumerates the types of Netopus protocol messages
-type MsgType int
+// MessageType enumerates the types of Netopus protocol messages
+type MessageType int
 
 const (
-	MsgTypeError          MsgType = -1
-	MsgTypeData           MsgType = 0
-	MsgTypeInit           MsgType = 1
-	MsgTypeRouteOOB       MsgType = 2
-	MsgTypeOOB            MsgType = 3
-	MsgTypeKeepalive      MsgType = 4
-	MsgTypeKeepaliveReply MsgType = 5
-	MsgTypeActivate       MsgType = 6
-	MsgTypeProxy          MsgType = 7
-	MaxMsgType                    = MsgTypeProxy
+	MessageTypeError          MessageType = -1
+	MessageTypeData           MessageType = 0
+	MessageTypeInit           MessageType = 1
+	MessageTypeRouteOOB       MessageType = 2
+	MessageTypeOOB            MessageType = 3
+	MessageTypeKeepalive      MessageType = 4
+	MessageTypeKeepaliveReply MessageType = 5
+	MessageTypeActivate       MessageType = 6
+	MessageTypeProxy          MessageType = 7
+	MaxMessageType                        = MessageTypeProxy
 )
 
 const ProtocolVersion uint32 = 1
 
-// InitMsg is a message type sent at connection initialization time
-type InitMsg struct {
+// InitMessage is a message type sent at connection initialization time
+type InitMessage struct {
 	Version uint32
 	MyAddr  IP
 	Epoch   uint64
@@ -41,15 +41,15 @@ type InitMsg struct {
 	Ack     bool
 }
 
-// ActivateMsg tells a peer that a session should become the active session for this node pair
-type ActivateMsg struct {
+// ActivateMessage tells a peer that a session should become the active session for this node pair
+type ActivateMessage struct {
 	MyAddr IP
 	Epoch  uint64
 	Nonce  string
 }
 
-// OOBHelloMsg is exchanged over an OOB stream to confirm that it is established
-type OOBHelloMsg struct {
+// OOBHelloMessage is exchanged over an OOB stream to confirm that it is established
+type OOBHelloMessage struct {
 	Version     uint32
 	MyAddr      IP
 	RemoteAddr  IP
@@ -61,10 +61,10 @@ type OOBHelloMsg struct {
 }
 
 // RoutingNodes stores the known connection information for a network of nodes
-type RoutingNodes map[IP]RoutingConns
+type RoutingNodes map[IP]RoutingConnections
 
-// RoutingConns stores the known connections and costs directly connected to a node
-type RoutingConns map[Subnet]float32
+// RoutingConnections stores the known connections and costs directly connected to a node
+type RoutingConnections map[Subnet]float32
 
 // RoutingPolicy is a routing table giving the next hop for a list of subnets
 type RoutingPolicy map[Subnet]IP
@@ -78,7 +78,7 @@ type RoutingUpdate struct {
 	NodeName        string
 	UpdateEpoch     uint64
 	UpdateSequence  uint64
-	Connections     RoutingConns
+	Connections     RoutingConnections
 	Names           map[string]IP
 	ConfigVersion   time.Time
 	ConfigData      []byte
@@ -97,31 +97,31 @@ type OOBMessage struct {
 
 type RouteOOBMessage OOBMessage
 
-type KeepaliveMsg struct{}
+type KeepaliveMessage struct{}
 
-type KeepaliveReplyMsg struct{}
+type KeepaliveReplyMessage struct{}
 
 var ErrUnknownMessageType = fmt.Errorf("unknown message type")
 
-// Type returns the MsgType of a Msg
-func (m Msg) Type() MsgType {
+// Type returns the MessageType of a Message
+func (m Message) Type() MessageType {
 	if len(m) < 1 {
-		return MsgTypeError
+		return MessageTypeError
 	}
 	b := m[0]
 	switch {
 	case b>>4 == 6: // Data packets are just unmodified IPv6 packets
-		return MsgTypeData
-	case MsgType(b) <= MaxMsgType:
-		return MsgType(b)
+		return MessageTypeData
+	case MessageType(b) <= MaxMessageType:
+		return MessageType(b)
 	default:
-		return MsgTypeError
+		return MessageTypeError
 	}
 }
 
 // Unmarshal unmarshals a message, returning []byte for a data message or a pointer to struct for other types
-func (m Msg) Unmarshal() (any, error) {
-	unmarshalMsg := func(v any) (any, error) {
+func (m Message) Unmarshal() (any, error) {
+	unmarshalMessage := func(v any) (any, error) {
 		err := json.Unmarshal(m[1:], v)
 		if err != nil {
 			return nil, err
@@ -129,28 +129,28 @@ func (m Msg) Unmarshal() (any, error) {
 		return v, nil
 	}
 	switch m.Type() {
-	case MsgTypeData:
+	case MessageTypeData:
 		return []byte(m), nil
-	case MsgTypeProxy:
+	case MessageTypeProxy:
 		return ProxyPacket(m[1:]), nil
-	case MsgTypeInit:
-		return unmarshalMsg(&InitMsg{})
-	case MsgTypeRouteOOB:
+	case MessageTypeInit:
+		return unmarshalMessage(&InitMessage{})
+	case MessageTypeRouteOOB:
 		return m.unmarshalRouteOOB()
-	case MsgTypeOOB:
+	case MessageTypeOOB:
 		return m.unmarshalOOB()
-	case MsgTypeKeepalive:
-		return unmarshalMsg(&KeepaliveMsg{})
-	case MsgTypeKeepaliveReply:
-		return unmarshalMsg(&KeepaliveReplyMsg{})
-	case MsgTypeActivate:
-		return unmarshalMsg(&ActivateMsg{})
+	case MessageTypeKeepalive:
+		return unmarshalMessage(&KeepaliveMessage{})
+	case MessageTypeKeepaliveReply:
+		return unmarshalMessage(&KeepaliveReplyMessage{})
+	case MessageTypeActivate:
+		return unmarshalMessage(&ActivateMessage{})
 	}
 	return nil, ErrUnknownMessageType
 }
 
-// marshalMsg marshals a message of some type to a []byte
-func marshalMsg[T any](m T, msgType MsgType) ([]byte, error) {
+// marshalMessage marshals a message of some type to a []byte
+func marshalMessage[T any](m T, msgType MessageType) ([]byte, error) {
 	d, err := json.Marshal(m)
 	if err != nil {
 		return nil, err
@@ -159,36 +159,36 @@ func marshalMsg[T any](m T, msgType MsgType) ([]byte, error) {
 	return d, nil
 }
 
-// Marshal marshals an InitMsg to a []byte
-func (m *InitMsg) Marshal() ([]byte, error) {
-	d, err := marshalMsg(m, MsgTypeInit)
+// Marshal marshals an InitMessage to a []byte
+func (m *InitMessage) Marshal() ([]byte, error) {
+	d, err := marshalMessage(m, MessageTypeInit)
 	if err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-// Marshal marshals a KeepaliveMsg to a []byte
-func (m *KeepaliveMsg) Marshal() ([]byte, error) {
-	d, err := marshalMsg(m, MsgTypeKeepalive)
+// Marshal marshals a KeepaliveMessage to a []byte
+func (m *KeepaliveMessage) Marshal() ([]byte, error) {
+	d, err := marshalMessage(m, MessageTypeKeepalive)
 	if err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-// Marshal marshals a KeepaliveReplyMsg to a []byte
-func (m *KeepaliveReplyMsg) Marshal() ([]byte, error) {
-	d, err := marshalMsg(m, MsgTypeKeepaliveReply)
+// Marshal marshals a KeepaliveReplyMessage to a []byte
+func (m *KeepaliveReplyMessage) Marshal() ([]byte, error) {
+	d, err := marshalMessage(m, MessageTypeKeepaliveReply)
 	if err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-// Marshal marshals an ActivateMsg to a []byte
-func (m *ActivateMsg) Marshal() ([]byte, error) {
-	d, err := marshalMsg(m, MsgTypeActivate)
+// Marshal marshals an ActivateMessage to a []byte
+func (m *ActivateMessage) Marshal() ([]byte, error) {
+	d, err := marshalMessage(m, MessageTypeActivate)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ const oobHeaderData = 39
 // Marshal marshals an OOBMessage to a []byte
 func (oob *OOBMessage) Marshal() ([]byte, error) {
 	b := make([]byte, oobHeaderData+len(oob.Data))
-	b[0] = byte(MsgTypeOOB)
+	b[0] = byte(MessageTypeOOB)
 	b[oobHeaderHops] = oob.Hops
 	copy(b[oobHeaderSourceAddr:oobHeaderSourceAddr+16], oob.SourceAddr)
 	binary.BigEndian.PutUint16(b[oobHeaderSourcePort:oobHeaderSourcePort+2], oob.SourcePort)
@@ -215,12 +215,12 @@ func (oob *OOBMessage) Marshal() ([]byte, error) {
 	return b, nil
 }
 
-// unmarshalOOB unmarshals an OOBMessage from a Msg
-func (m Msg) unmarshalOOB() (*OOBMessage, error) {
+// unmarshalOOB unmarshals an OOBMessage from a Message
+func (m Message) unmarshalOOB() (*OOBMessage, error) {
 	if len(m) < oobHeaderData {
 		return nil, fmt.Errorf("message too short")
 	}
-	if m[0] != byte(MsgTypeOOB) {
+	if m[0] != byte(MessageTypeOOB) {
 		return nil, fmt.Errorf("message is not an OOBMessage")
 	}
 	return &OOBMessage{
@@ -245,16 +245,16 @@ func (rm *RouteOOBMessage) Marshal() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	oob[0] = byte(MsgTypeRouteOOB)
+	oob[0] = byte(MessageTypeRouteOOB)
 	return oob, nil
 }
 
-// unmarshalOOB unmarshals a RouteOOBMessage from a Msg
-func (m Msg) unmarshalRouteOOB() (*RouteOOBMessage, error) {
+// unmarshalOOB unmarshals a RouteOOBMessage from a Message
+func (m Message) unmarshalRouteOOB() (*RouteOOBMessage, error) {
 	if len(m) < oobHeaderData {
 		return nil, fmt.Errorf("message too short")
 	}
-	if m[0] != byte(MsgTypeRouteOOB) {
+	if m[0] != byte(MessageTypeRouteOOB) {
 		return nil, fmt.Errorf("message is not a RouteOOBMessage")
 	}
 	return &RouteOOBMessage{
@@ -277,7 +277,7 @@ func (ru *RoutingUpdate) String() string {
 }
 
 //goland:noinspection GoMixedReceiverTypes
-func (rc RoutingConns) MarshalJSON() ([]byte, error) {
+func (rc RoutingConnections) MarshalJSON() ([]byte, error) {
 	m := make(map[string]float32)
 	for k, v := range rc {
 		m[k.String()] = v
@@ -286,13 +286,13 @@ func (rc RoutingConns) MarshalJSON() ([]byte, error) {
 }
 
 //goland:noinspection GoMixedReceiverTypes
-func (rc *RoutingConns) UnmarshalJSON(data []byte) error {
+func (rc *RoutingConnections) UnmarshalJSON(data []byte) error {
 	m := make(map[string]float32)
 	err := json.Unmarshal(data, &m)
 	if err != nil {
 		return err
 	}
-	newRc := make(RoutingConns)
+	newRc := make(RoutingConnections)
 	for k, v := range m {
 		var subnet Subnet
 		_, subnet, err = ParseCIDR(k)

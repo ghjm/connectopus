@@ -28,7 +28,7 @@ const statusQuery = `{
     nodes {
       name
       addr
-      conns {
+      connections {
         subnet
         cost
       }
@@ -134,7 +134,7 @@ const Status: React.FunctionComponent = () => {
                             </Tr>
                           </Thead>
                           <Tbody>
-                            {sess['conns'].map((conn) => (
+                            {sess['connections'].map((conn) => (
                               <Tr key={conn['subnet']}>
                                 <Td>{conn['subnet']}</Td>
                                 <Td>{conn['cost']}</Td>

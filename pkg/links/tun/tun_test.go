@@ -5,6 +5,7 @@ package tun
 import (
 	"context"
 	"fmt"
+	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/checkroot"
 	"github.com/ghjm/golib/pkg/syncro"
 	"go.uber.org/goleak"
@@ -42,12 +43,9 @@ func TestAsRootTun(t *testing.T) {
 
 	testMessage := "Hello, world!\n"
 	var success syncro.Var[bool]
-	local := net.ParseIP("FD01:d9d9:12eb:7465:fd59:ec45:142c:1")
+	local := proto.ParseIP("FD01:d9d9:12eb:7465:fd59:ec45:142c:1")
 	remote := net.ParseIP("FD01:d9d9:12eb:7465:fd59:ec45:142c:2")
-	subnet := &net.IPNet{
-		IP:   net.ParseIP("FD01:d9d9:12eb:7465::"),
-		Mask: net.CIDRMask(64, 8*net.IPv6len),
-	}
+	subnet := proto.NewSubnet(local, proto.CIDRMask(64, 128))
 	//nolint: gosec // math.rand is okay here
 	devName := fmt.Sprintf("tuntest%d", rand.Intn(1000))
 	tt, err := New(ctx, devName, local, subnet, 1500)
