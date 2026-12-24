@@ -563,7 +563,7 @@ var statusCmd = &cobra.Command{
 		if len(status.Status.Proxies) > 0 {
 			fmt.Println("  Proxies:")
 			for _, p := range status.Status.Proxies {
-				fmt.Printf("    %s (%s, %s, %s)\\n", p.Label, p.Role, p.Network, p.Address)
+				fmt.Printf("    %s (%s, %s, %s)\n", p.Label, p.Role, p.Network, p.Address)
 				if p.Draining {
 					fmt.Println("      Draining")
 				} else if p.Role == "listen" {
@@ -571,9 +571,9 @@ var statusCmd = &cobra.Command{
 					if dialer == "" {
 						dialer = "unpaired"
 					}
-					fmt.Printf("      Selected dialer: %s\\n", dialer)
+					fmt.Printf("      Selected dialer: %s\n", dialer)
 				}
-				fmt.Printf("      Active flows: %d\\n", p.Active)
+				fmt.Printf("      Active flows: %d\n", p.Active)
 			}
 		}
 		nodeNames := make(map[string]string)
