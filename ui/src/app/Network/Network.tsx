@@ -25,12 +25,6 @@ const statusQuery = `{
   }
 }`;
 
-const layout = {
-  name: 'cola',
-  animate: false,
-  edgeLength: (edge) => edge.data().edgeLength,
-};
-
 const stylesheet = [
   {
     selector: 'node',
@@ -160,6 +154,16 @@ const Network: React.FunctionComponent = () => {
     elementsRef.current = newElements;
   }
   const elements = elementsRef.current;
+  const layout = useMemo(
+    () => ({
+      name: 'cola',
+      animate: false,
+      fit: true,
+      edgeLength: (edge) => edge.data().edgeLength,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- recreate layout so react-cytoscapejs reruns it on element changes
+    [elements],
+  );
 
   if (result.fetching && result.data === undefined) {
     return (
