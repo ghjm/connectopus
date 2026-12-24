@@ -24,3 +24,7 @@
 
 # Personal envrc
 .envrc.local
+
+# Local Go workspace
+/go.work
+/go.work.sum
