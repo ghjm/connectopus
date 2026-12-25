@@ -6,6 +6,7 @@ import (
 	"github.com/ghjm/connectopus/pkg/backends/backend_pair"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"go.uber.org/goleak"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -370,5 +371,57 @@ func TestPacketWriteCopiesData(t *testing.T) {
 	data[0] = 'x'
 	if _, _, err := pc.ReadFrom(data); err != nil || string(data) != "abc" {
 		t.Fatalf("ReadFrom returned %q, %v", data, err)
+	}
+}
+
+func TestOOBListenerDrain(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	n := &Node{addr: proto.ParseIP("fd00::1")}
+	li, err := n.ListenOOB(ctx, 1234)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := n.DialOOB(ctx, proto.OOBAddr{IP: n.IP(), Port: 1234})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write([]byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	server, err := li.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(c net.Conn, want byte) {
+		t.Helper()
+		var buf [1]byte
+		if _, err := io.ReadFull(c, buf[:]); err != nil || buf[0] != want {
+			t.Fatalf("read %q, %v, want %q", buf, err, want)
+		}
+	}
+	read(server, 'a')
+	stopped := make(chan error, 1)
+	go func() { _, err := li.Accept(); stopped <- err }()
+	if err := li.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Accept after close: %v", err)
+	}
+	if _, err := client.Write([]byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	read(server, 'b')
+	if _, err := server.Write([]byte("c")); err != nil {
+		t.Fatal(err)
+	}
+	read(client, 'c')
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := n.oobPorts.Get(1234); ok {
+		t.Fatal("listener port still bound after drain")
 	}
 }
