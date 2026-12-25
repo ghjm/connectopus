@@ -239,17 +239,18 @@ func (c *oobPacketConn) SetWriteDeadline(t time.Time) error { return c.writeDead
 
 type oobConn struct {
 	net.Conn
+	release   func()
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 	closeErr  error
 }
 
-func setupUDPSess(ctx context.Context, us *kcp.UDPSession) *oobConn {
+func setupUDPSess(ctx context.Context, us *kcp.UDPSession, release func()) *oobConn {
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	oc := &oobConn{
-		Conn: us,
-
-		cancel: sessCancel,
+		Conn:    us,
+		release: release,
+		cancel:  sessCancel,
 	}
 	us.SetMtu(oobMTU)
 	us.SetNoDelay(1, 20, 2, 1)
@@ -264,6 +265,9 @@ func (c *oobConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.cancel()
 		c.closeErr = c.Conn.Close()
+		if c.release != nil {
+			c.release()
+		}
 	})
 	return c.closeErr
 }
@@ -276,7 +280,7 @@ func DialOOB(ctx context.Context, raddr proto.OOBAddr, pc net.PacketConn) (net.C
 	if err != nil {
 		return nil, err
 	}
-	return setupUDPSess(ctx, us), nil
+	return setupUDPSess(ctx, us, nil), nil
 }
 
 func (n *Node) DialOOB(ctx context.Context, raddr proto.OOBAddr) (net.Conn, error) {
@@ -289,10 +293,14 @@ func (n *Node) DialOOB(ctx context.Context, raddr proto.OOBAddr) (net.Conn, erro
 
 type oobListener struct {
 	net.Listener
-	ctx       context.Context
-	cancel    context.CancelFunc
-	closeOnce sync.Once
-	closeErr  error
+	sessionCtx context.Context
+	done       chan struct{}
+	incoming   chan *kcp.UDPSession
+	acceptErr  error
+	mu         sync.Mutex
+	sessions   int
+	closed     bool
+	closeErr   error
 }
 
 func ListenOOB(ctx context.Context, pc net.PacketConn) (net.Listener, error) {
@@ -303,15 +311,56 @@ func ListenOOB(ctx context.Context, pc net.PacketConn) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	listenCtx, cancel := context.WithCancel(ctx)
-	ol := &oobListener{Listener: listener, ctx: listenCtx, cancel: cancel}
-	context.AfterFunc(listenCtx, func() { _ = ol.Close() })
-	return ol, nil
+	l := &oobListener{Listener: listener, sessionCtx: ctx, done: make(chan struct{}), incoming: make(chan *kcp.UDPSession)}
+	go l.acceptLoop(listener)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = l.Close()
+		case <-l.done:
+		}
+	}()
+	return l, nil
+}
+
+// KCP shares its listener socket with accepted sessions. Reject new sessions
+// while draining, keeping the socket alive until the last session closes.
+func (l *oobListener) acceptLoop(listener *kcp.Listener) {
+	defer close(l.incoming)
+	for {
+		session, err := listener.AcceptKCP()
+		if err != nil {
+			l.acceptErr = err
+			return
+		}
+		select {
+		case l.incoming <- session:
+		case <-l.done:
+			_ = session.Close()
+		}
+	}
 }
 
 func (l *oobListener) Close() error {
-	l.closeOnce.Do(func() { l.cancel(); l.closeErr = l.Listener.Close() })
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.closed {
+		l.closed = true
+		close(l.done)
+		if l.sessions == 0 {
+			l.closeErr = l.Listener.Close()
+		}
+	}
 	return l.closeErr
+}
+
+func (l *oobListener) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sessions--
+	if l.closed && l.sessions == 0 {
+		l.closeErr = l.Listener.Close()
+	}
 }
 
 func (n *Node) ListenOOB(ctx context.Context, port uint16) (net.Listener, error) {
@@ -323,9 +372,22 @@ func (n *Node) ListenOOB(ctx context.Context, port uint16) (net.Listener, error)
 }
 
 func (l *oobListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	select {
+	case <-l.done:
+		return nil, net.ErrClosed
+	case session, ok := <-l.incoming:
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.closed {
+			if ok {
+				_ = session.Close()
+			}
+			return nil, net.ErrClosed
+		}
+		if !ok {
+			return nil, l.acceptErr
+		}
+		l.sessions++
+		return setupUDPSess(l.sessionCtx, session, l.release), nil
 	}
-	return setupUDPSess(l.ctx, c.(*kcp.UDPSession)), nil
 }
