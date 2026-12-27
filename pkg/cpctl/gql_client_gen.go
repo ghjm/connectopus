@@ -46,6 +46,59 @@ func (t *SetConfig_UpdateConfig) GetMutationID() string {
 	return t.MutationID
 }
 
+type ListContainers_Containers struct {
+	Address   string `json:"address" graphql:"address"`
+	Image     string `json:"image" graphql:"image"`
+	ImageID   string `json:"imageID" graphql:"imageID"`
+	LastError string `json:"lastError" graphql:"lastError"`
+	Name      string `json:"name" graphql:"name"`
+	Restarts  int    `json:"restarts" graphql:"restarts"`
+	State     string `json:"state" graphql:"state"`
+}
+
+func (t *ListContainers_Containers) GetAddress() string {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.Address
+}
+func (t *ListContainers_Containers) GetImage() string {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.Image
+}
+func (t *ListContainers_Containers) GetImageID() string {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.ImageID
+}
+func (t *ListContainers_Containers) GetLastError() string {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.LastError
+}
+func (t *ListContainers_Containers) GetName() string {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.Name
+}
+func (t *ListContainers_Containers) GetRestarts() int {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.Restarts
+}
+func (t *ListContainers_Containers) GetState() string {
+	if t == nil {
+		t = &ListContainers_Containers{}
+	}
+	return t.State
+}
+
 type ListNamespaces_Netns struct {
 	Name string `json:"name" graphql:"name"`
 	Pid  int    `json:"pid" graphql:"pid"`
@@ -285,6 +338,50 @@ func (t *SetConfig) GetUpdateConfig() *SetConfig_UpdateConfig {
 	return &t.UpdateConfig
 }
 
+type ListContainers struct {
+	Containers []*ListContainers_Containers `json:"containers" graphql:"containers"`
+}
+
+func (t *ListContainers) GetContainers() []*ListContainers_Containers {
+	if t == nil {
+		t = &ListContainers{}
+	}
+	return t.Containers
+}
+
+type ContainerLogs struct {
+	ContainerLogs string `json:"containerLogs" graphql:"containerLogs"`
+}
+
+func (t *ContainerLogs) GetContainerLogs() string {
+	if t == nil {
+		t = &ContainerLogs{}
+	}
+	return t.ContainerLogs
+}
+
+type PullContainer struct {
+	PullContainer bool `json:"pullContainer" graphql:"pullContainer"`
+}
+
+func (t *PullContainer) GetPullContainer() bool {
+	if t == nil {
+		t = &PullContainer{}
+	}
+	return t.PullContainer
+}
+
+type RestartContainer struct {
+	RestartContainer bool `json:"restartContainer" graphql:"restartContainer"`
+}
+
+func (t *RestartContainer) GetRestartContainer() bool {
+	if t == nil {
+		t = &RestartContainer{}
+	}
+	return t.RestartContainer
+}
+
 type ListNamespaces struct {
 	Netns []*ListNamespaces_Netns `json:"netns" graphql:"netns"`
 }
@@ -344,6 +441,100 @@ func (c *Client) SetConfig(ctx context.Context, input ConfigUpdateInput, interce
 
 	var res SetConfig
 	if err := c.Client.Post(ctx, "SetConfig", SetConfigDocument, &res, vars, interceptors...); err != nil {
+		if c.Client.ParseDataWhenErrors {
+			return &res, err
+		}
+
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+const ListContainersDocument = `query ListContainers {
+	containers {
+		name
+		address
+		image
+		imageID
+		state
+		lastError
+		restarts
+	}
+}
+`
+
+func (c *Client) ListContainers(ctx context.Context, interceptors ...clientv2.RequestInterceptor) (*ListContainers, error) {
+	vars := map[string]any{}
+
+	var res ListContainers
+	if err := c.Client.Post(ctx, "ListContainers", ListContainersDocument, &res, vars, interceptors...); err != nil {
+		if c.Client.ParseDataWhenErrors {
+			return &res, err
+		}
+
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+const ContainerLogsDocument = `query ContainerLogs ($name: String!) {
+	containerLogs(name: $name)
+}
+`
+
+func (c *Client) ContainerLogs(ctx context.Context, name string, interceptors ...clientv2.RequestInterceptor) (*ContainerLogs, error) {
+	vars := map[string]any{
+		"name": name,
+	}
+
+	var res ContainerLogs
+	if err := c.Client.Post(ctx, "ContainerLogs", ContainerLogsDocument, &res, vars, interceptors...); err != nil {
+		if c.Client.ParseDataWhenErrors {
+			return &res, err
+		}
+
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+const PullContainerDocument = `mutation PullContainer ($name: String!) {
+	pullContainer(name: $name)
+}
+`
+
+func (c *Client) PullContainer(ctx context.Context, name string, interceptors ...clientv2.RequestInterceptor) (*PullContainer, error) {
+	vars := map[string]any{
+		"name": name,
+	}
+
+	var res PullContainer
+	if err := c.Client.Post(ctx, "PullContainer", PullContainerDocument, &res, vars, interceptors...); err != nil {
+		if c.Client.ParseDataWhenErrors {
+			return &res, err
+		}
+
+		return nil, err
+	}
+
+	return &res, nil
+}
+
+const RestartContainerDocument = `mutation RestartContainer ($name: String!) {
+	restartContainer(name: $name)
+}
+`
+
+func (c *Client) RestartContainer(ctx context.Context, name string, interceptors ...clientv2.RequestInterceptor) (*RestartContainer, error) {
+	vars := map[string]any{
+		"name": name,
+	}
+
+	var res RestartContainer
+	if err := c.Client.Post(ctx, "RestartContainer", RestartContainerDocument, &res, vars, interceptors...); err != nil {
 		if c.Client.ParseDataWhenErrors {
 			return &res, err
 		}
@@ -431,8 +622,12 @@ func (c *Client) GetStatus(ctx context.Context, interceptors ...clientv2.Request
 }
 
 var DocumentOperationNames = map[string]string{
-	GetConfigDocument:      "GetConfig",
-	SetConfigDocument:      "SetConfig",
-	ListNamespacesDocument: "ListNamespaces",
-	GetStatusDocument:      "GetStatus",
+	GetConfigDocument:        "GetConfig",
+	SetConfigDocument:        "SetConfig",
+	ListContainersDocument:   "ListContainers",
+	ContainerLogsDocument:    "ContainerLogs",
+	PullContainerDocument:    "PullContainer",
+	RestartContainerDocument: "RestartContainer",
+	ListNamespacesDocument:   "ListNamespaces",
+	GetStatusDocument:        "GetStatus",
 }

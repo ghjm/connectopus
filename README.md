@@ -12,7 +12,7 @@ Key Features:
 * Distributed configuration
 * Dynamic routing based on link state and Dijkstra's algorithm
 * TUN/TAP interface so you can talk to the Connectopus network from outside (requires root)
-* Linux network namespace ability so you can enter the Connectopus network and run processes (does not require root)
+* [Rootless Podman containers](./docs/containers.md) with individual mesh addresses and DNS names on Linux
 * Built-in DNS server so you can refer to nodes by name
 * Service manager that provides inetd-like launching of service processes
 * [TCP, Unix socket and UDP proxies](./docs/proxies.md) with automatic dialer selection
@@ -79,24 +79,9 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md)
   nc fd00::3:1 7
   ```
 
-* Enter a Connectopus network namespace (Linux only):
-  ```
-  ./connectopus nsenter --node foo
-  ```
-  then, from inside the subshell, just use normal Linux commands:
-  ```
-  ifconfig
-  traceroute fd00::3:1
-  ```
-  Note that you can refer to nodes by name using the built-in DNS server:
-  ```
-  ping bar
-  traceroute baz
-  ```
-
 * Edit the running configuration:
   ```
   ./connectopus config edit --node foo
   ```
-  This downloads the running configuration from foo and opens it.  After you make changes and save, the new configuration is signed and uploaded back to `foo`, and then shared with the rest of the network.  You can add and remove services, namespaces, etc, and they will be restarted and reconfigured on the relevant nodes.  For example, you can copy the service configuration from `baz` to `bar`, after which you can `nc fd00::2:1 7`.  Even though you're talking to `foo`, `bar`'s configuration will be updated.
+  This downloads the running configuration from foo and opens it.  After you make changes and save, the new configuration is signed and uploaded back to `foo`, and then shared with the rest of the network.  You can add and remove services, containers, etc, and they will be restarted and reconfigured on the relevant nodes.  For example, you can copy the service configuration from `baz` to `bar`, after which you can `nc fd00::2:1 7`.  Even though you're talking to `foo`, `bar`'s configuration will be updated.
 

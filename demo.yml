@@ -7,13 +7,10 @@ nodes:
 
   foo:
     address: FD00::1:1
-    tun_devs:
+    host_interfaces:
       foo-tun:
         device: ctun
         address: FD00::1:2
-    namespaces:
-      foo-ns:
-        address: FD00::1:3
     backends:
       b1:
         type: dtls-dialer
@@ -24,9 +21,6 @@ nodes:
 
   bar:
     address: FD00::2:1
-    namespaces:
-      bar-ns:
-        address: FD00::2:3
     backends:
       b1:
         type: dtls-listener
@@ -35,17 +29,15 @@ nodes:
 
   baz:
     address: FD00::3:1
-    namespaces:
-      baz-ns:
-        address: FD00::3:3
-        services:
-          echo:
-            command: ncat -6 -e /bin/cat -k -l 7
     backends:
       b1:
         type: dtls-dialer
         peer: localhost:4444
         psk: test-psk
+    containers:
+      helloworld:
+        address: FD00::3:2
+        image: docker.io/nginxdemos/hello
     services:
       echo:
         port: 7

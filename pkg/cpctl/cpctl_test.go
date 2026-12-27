@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"github.com/ghjm/connectopus/pkg/config"
+	"github.com/ghjm/connectopus/pkg/containers"
 	"github.com/ghjm/connectopus/pkg/links/netns"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/connectopus/pkg/proxies"
@@ -62,6 +63,7 @@ func TestCpctl(t *testing.T) {
 	}
 	r := Server{
 		Resolver: Resolver{
+			Workloads: &containers.Manager{},
 			GetConfig: func() (*config.Config, proto.SignedConfig) {
 				return &config.Config{
 					Global: config.Global{
@@ -109,6 +111,18 @@ func TestCpctl(t *testing.T) {
 	}
 	if p := status.Status.Proxies; len(p) != 1 || p[0].Active != 3 || p[0].SelectedDialer != "next" || p[0].Label != "web" {
 		t.Fatalf("unexpected proxies %+v", p)
+	}
+	if list, err := c.ListContainers(ctx); err != nil || len(list.Containers) != 0 {
+		t.Fatalf("containers: %v %v", list, err)
+	}
+	if _, err := c.RestartContainer(ctx, "missing"); err == nil {
+		t.Fatal("restarted missing workload")
+	}
+	if _, err := c.PullContainer(ctx, "missing"); err == nil {
+		t.Fatal("pulled missing workload")
+	}
+	if _, err := c.ContainerLogs(ctx, "missing"); err == nil {
+		t.Fatal("retrieved logs for missing workload")
 	}
 	_, err = c.ListNamespaces(ctx, nil)
 	if err != nil {

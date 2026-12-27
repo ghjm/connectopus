@@ -1,12 +1,12 @@
 package connectopus
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"github.com/ghjm/connectopus/internal/ui_embed"
 	"github.com/ghjm/connectopus/pkg/backends/backend_registry"
 	"github.com/ghjm/connectopus/pkg/config"
+	"github.com/ghjm/connectopus/pkg/containers"
 	"github.com/ghjm/connectopus/pkg/cpctl"
 	"github.com/ghjm/connectopus/pkg/dns"
 	"github.com/ghjm/connectopus/pkg/links/netns"
@@ -20,10 +20,8 @@ import (
 	"github.com/golang-jwt/jwt/v4"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh/agent"
-	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path"
 	"reflect"
 	"sync"
@@ -88,11 +86,13 @@ func ParseAndCheckConfig(signed proto.SignedConfig, authKeys []proto.Marshalable
 }
 
 type Node struct {
-	ri *reconciler.RunningItem
+	workloads *containers.Manager
+	ri        *reconciler.RunningItem
 }
 
 type nodeConfig struct {
-	signed proto.SignedConfig
+	workloads *containers.Manager
+	signed    proto.SignedConfig
 	*config.Config
 	nodeName string
 	datadir  string
@@ -143,8 +143,8 @@ func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance
 			for k, v := range node.Backends {
 				children[k] = backendComponent(v)
 			}
-			for k, v := range node.Namespaces {
-				children[k] = namespaceComponent(v)
+			for k, v := range node.Containers {
+				children["container/"+k] = containerComponent(k, v)
 			}
 			for k, v := range node.Services {
 				children[k] = serviceComponent(v)
@@ -152,7 +152,7 @@ func nodeComponent(nc nodeConfig) reconciler.Component[nodeConfig, *nodeInstance
 			for _, v := range node.Proxies {
 				children["proxy/"+v.Role+"/"+v.Label] = proxyComponent(v)
 			}
-			for k, v := range node.Tunnels {
+			for k, v := range node.HostInterfaces {
 				children[k] = tunnelComponent(v)
 			}
 			return children
@@ -197,15 +197,21 @@ func RunNode(ctx context.Context, datadir string, nodeName string) (*Node, error
 	}
 	ri := reconciler.NewRootRunningItem(ctx, nodeName)
 	cfg.nodeName = nodeName
+	cfg.workloads = &containers.Manager{}
 	ri.Reconcile(nodeComponent(cfg))
-	return &Node{ri: ri}, ri.Status()
+	return &Node{ri: ri, workloads: cfg.workloads}, ri.Status()
 }
+
+func (n *Node) WaitContainers() { n.workloads.Wait() }
 
 func (n *Node) Status() error { return n.ri.Status() }
 func (n *Node) reconcile(signed proto.SignedConfig, cfg *config.Config) error {
 	nodeCfg, ok := getNodeConfig(n.ri.Config())
 	if !ok {
 		return fmt.Errorf("running instance config is wrong type")
+	}
+	if err := cfg.ValidateContainers(); err != nil {
+		return err
 	}
 	if err := cfg.ValidateProxies(); err != nil {
 		return err
@@ -217,14 +223,15 @@ func (n *Node) reconcile(signed proto.SignedConfig, cfg *config.Config) error {
 }
 
 type nodeInstance struct {
-	proxies  *proxies.Manager
-	cfg      *config.Config
-	nodeName string
-	node     *config.Node
-	n        *netopus.Node
-	nsreg    *netns.Registry
-	ri       *reconciler.RunningItem
-	datadir  string
+	workloads *containers.Manager
+	proxies   *proxies.Manager
+	cfg       *config.Config
+	nodeName  string
+	node      *config.Node
+	n         *netopus.Node
+	nsreg     *netns.Registry
+	ri        *reconciler.RunningItem
+	datadir   string
 }
 
 func (ni *nodeInstance) NewConfig(signed proto.SignedConfig) error {
@@ -271,12 +278,13 @@ func startNode(nc nodeConfig, ctx context.Context, ri *reconciler.RunningItem, d
 		return nil, fmt.Errorf("invalid node name for config")
 	}
 	inst := &nodeInstance{
-		cfg:      nc.Config,
-		nodeName: nc.nodeName,
-		node:     &node,
-		nsreg:    &netns.Registry{},
-		ri:       ri,
-		datadir:  nc.datadir,
+		workloads: nc.workloads,
+		cfg:       nc.Config,
+		nodeName:  nc.nodeName,
+		node:      &node,
+		nsreg:     &netns.Registry{},
+		ri:        ri,
+		datadir:   nc.datadir,
 	}
 	var err error
 	inst.n, err = netopus.New(ctx, node.IP, nc.nodeName, netopus.Options{MTU: netopus.LeastMTU(node, 1500),
@@ -331,6 +339,7 @@ func startCPCTL(c config.CPCTL, ctx context.Context, ri *reconciler.RunningItem,
 	csrv := cpctl.Server{
 		OOBNode: parentInst.n,
 		Resolver: cpctl.Resolver{
+			Workloads: parentInst.workloads,
 			GetConfig: func() (*config.Config, proto.SignedConfig) {
 				ncfg, ncOK := getNodeConfig(parentInst.ri.Config())
 				if !ncOK {
@@ -579,117 +588,18 @@ func startTunnel(t config.Tunnel, ctx context.Context, ri *reconciler.RunningIte
 	return nil, nil
 }
 
-type namespaceInstance struct {
-	ni *nodeInstance
-	ns *netns.Link
-}
-
-func namespaceComponent(nc config.Namespace) reconciler.Component[config.Namespace, *namespaceInstance] {
-	return reconciler.Component[config.Namespace, *namespaceInstance]{
-		Config:   nc,
-		TypeName: "namespace",
-		Equal: func(old, cur config.Namespace) bool {
-			return old.IP == cur.IP && old.Cost == cur.Cost
-		},
-		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (*namespaceInstance, error) {
-			return startNamespace(nc, ctx, ri, done)
-		},
-		ChildrenFn: func(nc config.Namespace) map[string]reconciler.ConfigItem {
-			children := make(map[string]reconciler.ConfigItem)
-			for name, svc := range nc.Services {
-				children[name] = namespaceServiceComponent(namespaceServiceConfig{
-					command: svc.Command,
-				})
-			}
-			return children
-		},
-	}
-}
-
-func startNamespace(nc config.Namespace, ctx context.Context, ri *reconciler.RunningItem, done func()) (*namespaceInstance, error) {
-	parentInst, err := parentNodeInstance(ri)
-	if err != nil {
-		return nil, err
-	}
-	ns, err := netns.New(ctx, nc.IP, parentInst.cfg.Global.Domain, parentInst.n.IP().String(), netns.Options{MTU: parentInst.n.MTU()})
-	if err != nil {
-		return nil, fmt.Errorf("error initializing namespace: %w", err)
-	}
-	nsCh := ns.SubscribePackets()
-	parentInst.n.AddExternalRoute(proto.ExternalRoute{Name: ri.Name(), Subnet: proto.NewHostOnlySubnet(nc.IP), Cost: defaultCost(nc.Cost), SendPacket: ns.SendPacket})
-	parentInst.n.AddExternalName(ri.Name(), nc.IP)
-	parentInst.nsreg.Add(ri.Name(), ns.PID())
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				ns.UnsubscribePackets(nsCh)
-				parentInst.nsreg.Remove(ri.Name())
-				parentInst.n.RemoveExternalName(ri.Name())
-				parentInst.n.RemoveExternalRoute(ri.Name())
-				done()
-				return
-			case packet := <-nsCh:
-				_ = parentInst.n.SendPacket(packet)
-			}
-		}
-	}()
-	return &namespaceInstance{
-		ni: parentInst,
-		ns: ns,
-	}, nil
-}
-
-type namespaceServiceConfig struct {
-	command string
-}
-
-func namespaceServiceComponent(nsc namespaceServiceConfig) reconciler.Component[namespaceServiceConfig, any] {
-	return reconciler.Component[namespaceServiceConfig, any]{
-		Config:   nsc,
-		TypeName: "namespace_service",
+func containerComponent(name string, c config.Container) reconciler.Component[config.Container, any] {
+	return reconciler.Component[config.Container, any]{
+		Config: c, TypeName: "container",
 		StartFn: func(ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-			return startNamespaceService(nsc, ctx, ri, done)
+			ni, err := parentNodeInstance(ri)
+			if err != nil {
+				return nil, err
+			}
+			ni.workloads.Start(ctx, containers.Host{Node: ni.n, Registry: ni.nsreg, NodeName: ni.nodeName, Domain: ni.cfg.Global.Domain, DataDir: ni.datadir}, name, c, done)
+			return nil, nil
 		},
 	}
-}
-
-func startNamespaceService(nsc namespaceServiceConfig, ctx context.Context, ri *reconciler.RunningItem, done func()) (any, error) {
-	parentInst, ok := reconciler.InstanceOf[*namespaceInstance](ri.Parent())
-	if !ok {
-		return nil, fmt.Errorf("parent namespace instance is unavailable")
-	}
-	var stderrPipe io.ReadCloser
-	cmd, err := parentInst.ns.RunInNamespace(ctx, nsc.command, func(c *exec.Cmd) error {
-		var err error
-		stderrPipe, err = c.StderrPipe()
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("error running command: %w", err)
-	}
-	go func() {
-		r := bufio.NewReader(stderrPipe)
-		for {
-			s, err := r.ReadString('\n')
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				return
-			}
-			log.Warnf("%s wrote to stderr: %s", ri.QualifiedName(), s)
-		}
-	}()
-	go func() {
-		err := cmd.Wait()
-		if err != nil && ctx.Err() == nil {
-			log.Errorf("%s exited unexpectedly: %s", ri.QualifiedName(), err)
-			ri.SetFailed(err)
-		}
-		done()
-	}()
-	return nil, nil
 }
 
 func defaultCost(cost float32) float32 {

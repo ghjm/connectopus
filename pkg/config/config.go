@@ -23,14 +23,14 @@ type Global struct {
 }
 
 type Node struct {
-	IP         proto.IP             `yaml:"address"`
-	Backends   map[string]Params    `yaml:"backends,omitempty"`
-	Services   map[string]Service   `yaml:"services,omitempty"`
-	Proxies    []Proxy              `yaml:"proxies,omitempty"`
-	Tunnels    map[string]Tunnel    `yaml:"tun_devs,omitempty"`
-	Namespaces map[string]Namespace `yaml:"namespaces,omitempty"`
-	CPCTL      CPCTL                `yaml:"cpctl,omitempty"`
-	DNS        DNS                  `yaml:"dns,omitempty"`
+	IP             proto.IP             `yaml:"address"`
+	Backends       map[string]Params    `yaml:"backends,omitempty"`
+	Services       map[string]Service   `yaml:"services,omitempty"`
+	Proxies        []Proxy              `yaml:"proxies,omitempty"`
+	HostInterfaces map[string]Tunnel    `yaml:"host_interfaces,omitempty"`
+	Containers     map[string]Container `yaml:"containers,omitempty"`
+	CPCTL          CPCTL                `yaml:"cpctl,omitempty"`
+	DNS            DNS                  `yaml:"dns,omitempty"`
 }
 
 type Service struct {
@@ -49,16 +49,6 @@ type Tunnel struct {
 	DeviceName string   `yaml:"device"`
 	IP         proto.IP `yaml:"address"`
 	Cost       float32  `yaml:"cost,omitempty"`
-}
-
-type Namespace struct {
-	IP       proto.IP                    `yaml:"address"`
-	Cost     float32                     `yaml:"cost,omitempty"`
-	Services map[string]NamespaceService `yaml:"services,omitempty"`
-}
-
-type NamespaceService struct {
-	Command string `yaml:"command"`
 }
 
 type CPCTL struct {
@@ -115,6 +105,9 @@ func FindDataDirs(nodeName string) ([]string, error) {
 
 func (c *Config) Unmarshal(data []byte) error {
 	if err := yaml.Unmarshal(data, c); err != nil {
+		return err
+	}
+	if err := c.ValidateContainers(); err != nil {
 		return err
 	}
 	return c.ValidateProxies()

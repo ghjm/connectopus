@@ -4,11 +4,11 @@ package netns
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/golib/pkg/chanreader"
-	"github.com/ghjm/golib/pkg/exit_handler"
 	"github.com/ghjm/golib/pkg/file_cleaner"
 	"github.com/ghjm/golib/pkg/syncro"
 	"github.com/google/shlex"
@@ -26,12 +26,13 @@ import (
 	"time"
 )
 
-var linkReadyMessage = "netns_shim link ready\n"
+const linkReadyMessage = "netns_shim link ready "
 
 // Link implements link.Link for a local private network namespace
 type Link struct {
 	publisher *chanreader.Publisher
-	shimFd    int
+	socket    *os.File
+	exited    chan struct{}
 	pid       int
 	mtu       uint16
 }
@@ -45,118 +46,93 @@ func New(ctx context.Context, addr proto.IP, domain string, dnsServer string, pa
 		mtu: params.MTU,
 	}
 
-	// Create the socketpair
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET, 0)
-	if err != nil {
-		return nil, err
-	}
-	ns.shimFd = fds[0]
-
-	// Run the command
 	myExec := params.ShimBin
 	if myExec == "" {
+		var err error
 		myExec, err = os.Executable()
 		if err != nil {
 			return nil, err
 		}
 	}
-	cmd := exec.CommandContext(ctx, myExec, "netns_shim", "--fd", "3", "--tunif", "nstun",
-		"--addr", fmt.Sprintf("%s/128", addr.String()), "--mtu", fmt.Sprintf("%d", params.MTU),
-		"--domain", domain, "--dns-server", dnsServer)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET | syscall.CLONE_NEWUTS,
-		UidMappings:  []syscall.SysProcIDMap{{ContainerID: 0, HostID: unix.Getuid(), Size: 1}},
-		GidMappings:  []syscall.SysProcIDMap{{ContainerID: 0, HostID: unix.Getgid(), Size: 1}},
-	}
-	cmd.Stdin = nil
-	var stdout io.ReadCloser
-	stdout, err = cmd.StdoutPipe()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
-	var stderr io.ReadCloser
-	stderr, err = cmd.StderrPipe()
-	if err != nil {
+	if err = unix.SetNonblock(fds[0], true); err != nil {
+		_ = syscall.Close(fds[0])
+		_ = syscall.Close(fds[1])
 		return nil, err
 	}
-	cmd.ExtraFiles = []*os.File{os.NewFile(uintptr(fds[1]), "socket")}
-	err = cmd.Start()
-	if err != nil {
-		return nil, err
-	}
-	ns.pid = cmd.Process.Pid
-
-	// Clean up fd we're no longer interested in
-	err = syscall.Close(fds[1])
-	if err != nil {
-		return nil, err
-	}
-
-	exitFunc := exit_handler.AddExitFunc(func() {
-		_ = cmd.Process.Kill()
-		_ = stdout.Close()
-		_ = stderr.Close()
-	})
-
-	// Kill the process if our context is cancelled
-	go func() {
-		<-ctx.Done()
-		exitFunc()
-	}()
-
-	// Wait for the command (needed to free resources)
-	go func() {
-		_ = cmd.Wait()
-	}()
-
-	// Stdout handling
-	chanReady := make(chan struct{})
-	go func() {
-		closed := false
-		sr := bufio.NewReader(stdout)
-		for {
-			s, rerr := sr.ReadString('\n')
-			if rerr != nil {
-				return
-			}
-			if !closed && s == linkReadyMessage {
-				log.Debugf("netns %s initialized", addr.String())
-				closed = true
-				close(chanReady)
-			} else {
-				log.Debugf("netns_shim extra ouptut: %s", s)
-			}
+	ns.socket = os.NewFile(uintptr(fds[0]), "netns")
+	child := os.NewFile(uintptr(fds[1]), "shim")
+	defer func() { _ = child.Close() }()
+	ready := false
+	defer func() {
+		if !ready {
+			_ = ns.socket.Close()
 		}
 	}()
 
-	// Stderr handling
+	args := []string{myExec, "netns_shim", "--fd", "0", "--tunif", "nstun", "--addr", addr.String() + "/128", "--mtu", strconv.Itoa(int(params.MTU)), "--domain", domain, "--dns-server", dnsServer}
+	var cmd *exec.Cmd
+	if params.Podman {
+		// Join Podman's user namespace before creating the network namespace.
+		cmd = exec.CommandContext(ctx, "podman", append([]string{"unshare", "unshare", "--net", "--mount", "--uts", "--"}, args...)...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	} else {
+		cmd = exec.CommandContext(ctx, myExec, args[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET | syscall.CLONE_NEWUTS,
+			UidMappings:  []syscall.SysProcIDMap{{ContainerID: 0, HostID: unix.Getuid(), Size: 1}},
+			GidMappings:  []syscall.SysProcIDMap{{ContainerID: 0, HostID: unix.Getgid(), Size: 1}},
+		}
+	}
+	// podman unshare preserves standard streams but may consume extra descriptors.
+	cmd.Stdin = child
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	ns.exited = make(chan struct{})
+	initialized := make(chan int, 1)
 	go func() {
-		sr := bufio.NewReader(stderr)
-		for {
-			s, rerr := sr.ReadString('\n')
-			if rerr != nil {
-				return
+		defer close(ns.exited)
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			value, ok := strings.CutPrefix(scanner.Text(), linkReadyMessage)
+			if pid, err := strconv.Atoi(value); ok && err == nil && pid > 0 {
+				initialized <- pid
 			}
-			log.Errorf("netns_shim error: %s", s)
+		}
+		if err := cmd.Wait(); err != nil && ctx.Err() == nil {
+			log.Errorf("netns shim %s: %v: %s", addr, err, stderr.String())
 		}
 	}()
-
-	// Publish incoming packets to interested receivers
-	ns.publisher = chanreader.NewPublisher(ctx, os.NewFile(uintptr(ns.shimFd), "socket"),
-		chanreader.WithBufferSize(int(params.MTU)))
-
-	// Try not to return until the link is actually ready
 	select {
 	case <-ctx.Done():
-	case <-chanReady:
-	case <-time.After(time.Second):
-		log.Warnf("netns_shim slow to initialize")
+		return nil, ctx.Err()
+	case <-ns.exited:
+		return nil, fmt.Errorf("namespace shim exited: %s", strings.TrimSpace(stderr.String()))
+	case ns.pid = <-initialized:
+	case <-time.After(15 * time.Second):
+		_ = cmd.Cancel()
+		return nil, fmt.Errorf("namespace shim startup timed out")
 	}
+	ready = true
+	ns.publisher = chanreader.NewPublisher(ctx, ns.socket, chanreader.WithBufferSize(int(params.MTU)))
 	return ns, nil
 }
 
+func (ns *Link) Done() <-chan struct{} { return ns.exited }
+
 func (ns *Link) SendPacket(packet []byte) error {
-	_, err := syscall.Write(ns.shimFd, packet)
+	_, err := ns.socket.Write(packet)
 	return err
 }
 
@@ -206,7 +182,7 @@ func RunShim(fd int, tunif string, mtu uint16, addr string, domain string, dnsSe
 		DeviceType: water.TUN,
 		PlatformSpecificParams: water.PlatformSpecificParams{
 			Name:    tunif,
-			Persist: true,
+			Persist: false,
 		},
 	})
 	if err != nil {
@@ -323,8 +299,12 @@ func RunShim(fd int, tunif string, mtu uint16, addr string, domain string, dnsSe
 		return fmt.Errorf("error binding nsswitch.conf: %w", err)
 	}
 
+	// Bind mounts retain their inodes after unlink.
+	_ = rdh.DeleteNow()
+	_ = ndh.DeleteNow()
+
 	// Notify that the link is ready
-	_, _ = fmt.Print(linkReadyMessage)
+	_, _ = fmt.Println(linkReadyMessage + strconv.Itoa(os.Getpid()))
 
 	// Copy packets between the tun interface and the provided fd
 	serr := syncro.Var[error]{}
@@ -350,7 +330,5 @@ func RunShim(fd int, tunif string, mtu uint16, addr string, domain string, dnsSe
 	err = serr.Get()
 	_ = tun.Close()
 	_ = f.Close()
-	_ = rdh.DeleteNow()
-	_ = ndh.DeleteNow()
 	return err
 }

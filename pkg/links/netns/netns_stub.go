@@ -37,3 +37,4 @@ func (ns *Link) RunInNamespace(ctx context.Context, command string, prep func(*e
 func RunShim(fd int, tunif string, mtu uint16, addr string, domain string, dnsServer string) error {
 	return errors.ErrUnsupported
 }
+func (ns *Link) Done() <-chan struct{} { return nil }

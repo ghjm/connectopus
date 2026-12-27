@@ -21,7 +21,7 @@ if ! "$CONNECTOPUS" setup-tunnel --config "$CONFIG" --id foo --check >&/dev/null
 fi
 
 if test -d $HOME/.config/connectopus; then
-  echo This demo will overwrite your data directory.
+  echo This demo will overwrite existing files in your data directory.
   echo Press Enter to continue or Ctrl+C to exit.
   read
 fi
