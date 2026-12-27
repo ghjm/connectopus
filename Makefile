@@ -104,7 +104,7 @@ cap-net-admin: connectopus
 
 .PHONY: ctun
 ctun: connectopus
-	@if ! ./connectopus setup-tunnel --config test.yml --id foo --check >& /dev/null; then echo Creating ctun device using sudo; sudo ./connectopus setup-tunnel --config test.yml --id foo; fi
+	@if ! ./connectopus setup-tunnel --config demo.yml --id foo --check >& /dev/null; then echo Creating ctun device using sudo; sudo ./connectopus setup-tunnel --config demo.yml --id foo; fi
 
 .PHONY: demo
 demo: connectopus ctun

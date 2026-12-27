@@ -1,13 +1,22 @@
 #!/bin/bash
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)" || exit 1
+
 SESSION="connectopus-three-node"
-CONNECTOPUS="./connectopus"
-CONFIG="./test.yml"
+CONNECTOPUS="$SCRIPT_DIR/connectopus"
+CONFIG="$SCRIPT_DIR/demo.yml"
+
 NODES="foo bar baz"
 
 export SESSION CONNECTOPUS CONFIG NODES
 
 if ! ssh-add -l >&/dev/null; then
   echo You must be running an SSH agent with a key loaded to start this demo.
+  exit 1
+fi
+
+if ! "$CONNECTOPUS" setup-tunnel --config "$CONFIG" --id foo --check >&/dev/null; then
+  echo Run the following command to create the ctun tunnel before starting this demo.
+  printf 'sudo %q setup-tunnel --config %q --id foo\n' "$CONNECTOPUS" "$CONFIG"
   exit 1
 fi
 
@@ -19,7 +28,7 @@ fi
 
 run_demo() {
   for node in $NODES; do
-    tmux split-window -v $CONNECTOPUS init --id $node --config $CONFIG --run --force
+    tmux split-window -v "$CONNECTOPUS" init --id $node --config "$CONFIG" --run --force
   done
 }
 

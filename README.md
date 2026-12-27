@@ -43,13 +43,13 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md)
 
 * Have an SSH key loaded into an agent (OpenSSH or compatible on Linux/Mac, or Pageant on Windows).  Your SSH key is used to sign configuration bundles to prove their authenticity.
 
-* Review the included [`test.yml`](./test.yml) configuration file.  This configures a three-node network that demonstrates some of the features of Connectopus.
+* Review the included [`demo.yml`](./demo.yml) configuration file.  This configures a three-node network that demonstrates some of the features of Connectopus.
 
 * Launch the first node, `bar`, which is the central listener:
   ```
-  ./connectopus init --id bar --config test.yml --run
+  ./connectopus init --id bar --config demo.yml --run
   ```
-  This reads test.yml, signs it, and launches a new node named bar with the given configuration.  If you shut down the node, you can restart it without re-initializing using:
+  This reads demo.yml, signs it, and launches a new node named bar with the given configuration.  If you shut down the node, you can restart it without re-initializing using:
   ```
   ./connectopus node --id bar
   ```
@@ -59,11 +59,11 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md)
   ./connectopus init --id foo --subnet fd00::/8 --ip fd00::1:1 --backend 'type=dtls-dialer,peer=localhost:4444,psk=test-psk' --run
   ./connectopus init --id baz --subnet fd00::/8 --ip fd00::3:1 --backend 'type=dtls-dialer,peer=localhost:4444,psk=test-psk' --run
   ```
-  Note that we are giving these nodes just enough configuration to reach `bar`, which they will then pull their configuration from.  (We could have just done `--config test.yml` for all three nodes and it would have worked, but this is more fun.)
+  Note that we are giving these nodes just enough configuration to reach `bar`, which they will then pull their configuration from.  (We could have just done `--config demo.yml` for all three nodes and it would have worked, but this is more fun.)
 
 * At this point, you are probably seeing error messages on `foo` about being unable to configure the ctun tunnel interface.  To fix this, do:
   ```
-  sudo ./connectopus setup-tunnel --config test.yml --id foo
+  sudo ./connectopus setup-tunnel --config demo.yml --id foo
   ```
   This will create a tun/tap interface named ctun and configure it as needed.  Once this is done, within a few seconds the `foo` node should launch the tunnel successfully.
 
