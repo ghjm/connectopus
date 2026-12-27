@@ -21,8 +21,8 @@ type dtlsBackend struct {
 	isServer bool
 }
 
-// MTU is reduced by the size of an IPv6 header and UDP header
-const MTU = 1500 - 40 - 8
+// MTU reserves IPv6, UDP and DTLS 1.2 AES-GCM overhead (record header, explicit nonce, tag).
+const MTU = 1500 - 40 - 8 - (13 + 8 + 16)
 
 func (b *dtlsBackend) MTU() uint16 {
 	return MTU
