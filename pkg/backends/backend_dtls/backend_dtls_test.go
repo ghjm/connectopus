@@ -14,6 +14,59 @@ import (
 	"time"
 )
 
+type measuringPacketConn struct {
+	*net.UDPConn
+	largest atomic.Int32
+}
+
+func (c *measuringPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	size := int32(len(b))
+	for prev := c.largest.Load(); size > prev && !c.largest.CompareAndSwap(prev, size); prev = c.largest.Load() {
+	}
+	return c.UDPConn.WriteTo(b, addr)
+}
+
+func TestPSKMTUFitsIPv6(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := channel_runner.NewChannelRunner()
+	listener := Listener{ListenAddr: proto.ParseIP("127.0.0.1"), PSK: "test-psk"}
+	addr, err := listener.Run(ctx, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = udp.Close() }()
+	wire := &measuringPacketConn{UDPConn: udp}
+	d := Dialer{PSK: listener.PSK}
+	conn, err := dtls.ClientWithOptions(wire, addr, d.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client := dtlsBackend{conn: conn}
+	if err := client.WriteMessage(make([]byte, client.MTU())); err != nil {
+		t.Fatal(err)
+	}
+	if size := wire.largest.Load() + 40 + 8; size > 1500 {
+		t.Fatalf("encapsulated IPv6 packet is %d bytes, want at most 1500", size)
+	}
+	select {
+	case data := <-server.ReadChan():
+		if len(data) != MTU {
+			t.Fatalf("received %d bytes, want %d", len(data), MTU)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 type stallingPacketConn struct {
 	*net.UDPConn
 	writes atomic.Int32
