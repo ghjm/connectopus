@@ -25,6 +25,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"runtime"
 	"slices"
@@ -181,15 +182,8 @@ var initCmd = &cobra.Command{
 			dataDir = path.Join(ucd, "connectopus", nodeName)
 		}
 		_, err = os.Stat(dataDir)
-		if err == nil {
-			if force {
-				err = os.RemoveAll(dataDir)
-				if err != nil {
-					return fmt.Errorf("error removing existing data dir: %w", err)
-				}
-			} else {
-				return fmt.Errorf("data dir already exists; use --force to remove it")
-			}
+		if err == nil && !force {
+			return fmt.Errorf("data dir already exists; use --force to overwrite configuration")
 		}
 		err = os.MkdirAll(dataDir, 0700)
 		if err != nil {
@@ -237,10 +231,18 @@ var nodeCmd = &cobra.Command{
 			}
 		}
 
-		ctx, cancel := context.WithCancel(context.Background())
-		exit_handler.AddExitFunc(cancel)
-
-		_, err := connectopus.RunNode(ctx, dataDir, nodeName)
+		// The shared exit handler calls os.Exit before asynchronous cleanup can finish.
+		signal.Reset(os.Interrupt, syscall.SIGTERM)
+		signals, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithCancel(signals)
+		node, err := connectopus.RunNode(ctx, dataDir, nodeName)
+		defer func() {
+			cancel()
+			if node != nil {
+				node.WaitContainers()
+			}
+		}()
 		if err != nil {
 			return err
 		}
@@ -753,7 +755,7 @@ var setupTunnelCmd = &cobra.Command{
 		}
 		mtu := netopus.LeastMTU(node, 1500)
 		if check {
-			for name, tunDev := range node.Tunnels {
+			for name, tunDev := range node.HostInterfaces {
 				_, err := tun.SetupLink(tunDev.DeviceName, tunDev.IP, config.Global.Subnet,
 					mtu, tun.Options{Check: true})
 				if err != nil {
@@ -786,7 +788,7 @@ var setupTunnelCmd = &cobra.Command{
 				uid = os.Getgid()
 			}
 		}
-		for name, tunDev := range node.Tunnels {
+		for name, tunDev := range node.HostInterfaces {
 			_, err := tun.SetupLink(tunDev.DeviceName, tunDev.IP, config.Global.Subnet,
 				mtu, tun.Options{SetUser: true, UID: uint(uid), GID: uint(gid), Persist: true})
 			if err != nil {
@@ -943,6 +945,7 @@ func main() {
 		rootCmd.AddCommand(nsenterCmd, setupTunnelCmd)
 	}
 
+	rootCmd.AddCommand(containerCommand())
 	err := rootCmd.Execute()
 	exitCode := 0
 	if err != nil {

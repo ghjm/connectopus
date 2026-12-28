@@ -20,6 +20,16 @@ type ConfigUpdateResult struct {
 	MutationID string `json:"mutationId"`
 }
 
+type ContainerStatus struct {
+	Name      string `json:"name"`
+	Address   string `json:"address"`
+	Image     string `json:"image"`
+	ImageID   string `json:"imageID"`
+	State     string `json:"state"`
+	LastError string `json:"lastError"`
+	Restarts  int    `json:"restarts"`
+}
+
 type NetnsFilter struct {
 	Name *string `json:"name,omitempty"`
 }

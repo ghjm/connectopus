@@ -40,7 +40,7 @@ func NewStackFdbased(ctx context.Context, addr proto.IP, mtu uint16) (NetStack, 
 	if len(addr) != net.IPv6len {
 		return nil, fmt.Errorf("address must be ipv6")
 	}
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET, 0)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func NewStackFdbased(ctx context.Context, addr proto.IP, mtu uint16) (NetStack, 
 		FDs: []int{fds[0]},
 		MTU: uint32(mtu),
 		ClosedFunc: func(err tcpip.Error) {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				log.Errorf("netstack closed with error: %s", err)
 			}
 		},

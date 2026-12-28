@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -45,8 +46,20 @@ type ComplexityRoot struct {
 		MutationID func(childComplexity int) int
 	}
 
+	ContainerStatus struct {
+		Address   func(childComplexity int) int
+		Image     func(childComplexity int) int
+		ImageID   func(childComplexity int) int
+		LastError func(childComplexity int) int
+		Name      func(childComplexity int) int
+		Restarts  func(childComplexity int) int
+		State     func(childComplexity int) int
+	}
+
 	Mutation struct {
-		UpdateConfig func(childComplexity int, config ConfigUpdateInput) int
+		PullContainer    func(childComplexity int, name string) int
+		RestartContainer func(childComplexity int, name string) int
+		UpdateConfig     func(childComplexity int, config ConfigUpdateInput) int
 	}
 
 	NetnsResult struct {
@@ -55,9 +68,11 @@ type ComplexityRoot struct {
 	}
 
 	Query struct {
-		Config func(childComplexity int) int
-		Netns  func(childComplexity int, filter *NetnsFilter) int
-		Status func(childComplexity int) int
+		Config        func(childComplexity int) int
+		ContainerLogs func(childComplexity int, name string) int
+		Containers    func(childComplexity int) int
+		Netns         func(childComplexity int, filter *NetnsFilter) int
+		Status        func(childComplexity int) int
 	}
 
 	Status struct {
@@ -109,9 +124,13 @@ type ComplexityRoot struct {
 // region    ************************** generated!.gotpl **************************
 
 type MutationResolver interface {
+	PullContainer(ctx context.Context, name string) (bool, error)
+	RestartContainer(ctx context.Context, name string) (bool, error)
 	UpdateConfig(ctx context.Context, config ConfigUpdateInput) (*ConfigUpdateResult, error)
 }
 type QueryResolver interface {
+	Containers(ctx context.Context) ([]*ContainerStatus, error)
+	ContainerLogs(ctx context.Context, name string) (string, error)
 	Netns(ctx context.Context, filter *NetnsFilter) ([]*NetnsResult, error)
 	Status(ctx context.Context) (*Status, error)
 	Config(ctx context.Context) (*ConfigResult, error)
@@ -155,6 +174,71 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ConfigUpdateResult.MutationID(childComplexity), true
 
+	case "ContainerStatus.address":
+		if e.ComplexityRoot.ContainerStatus.Address == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.Address(childComplexity), true
+	case "ContainerStatus.image":
+		if e.ComplexityRoot.ContainerStatus.Image == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.Image(childComplexity), true
+	case "ContainerStatus.imageID":
+		if e.ComplexityRoot.ContainerStatus.ImageID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.ImageID(childComplexity), true
+	case "ContainerStatus.lastError":
+		if e.ComplexityRoot.ContainerStatus.LastError == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.LastError(childComplexity), true
+	case "ContainerStatus.name":
+		if e.ComplexityRoot.ContainerStatus.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.Name(childComplexity), true
+	case "ContainerStatus.restarts":
+		if e.ComplexityRoot.ContainerStatus.Restarts == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.Restarts(childComplexity), true
+	case "ContainerStatus.state":
+		if e.ComplexityRoot.ContainerStatus.State == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContainerStatus.State(childComplexity), true
+
+	case "Mutation.pullContainer":
+		if e.ComplexityRoot.Mutation.PullContainer == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_pullContainer_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.PullContainer(childComplexity, args["name"].(string)), true
+	case "Mutation.restartContainer":
+		if e.ComplexityRoot.Mutation.RestartContainer == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_restartContainer_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.RestartContainer(childComplexity, args["name"].(string)), true
 	case "Mutation.updateConfig":
 		if e.ComplexityRoot.Mutation.UpdateConfig == nil {
 			break
@@ -186,6 +270,23 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.Config(childComplexity), true
+	case "Query.containerLogs":
+		if e.ComplexityRoot.Query.ContainerLogs == nil {
+			break
+		}
+
+		args, err := ec.field_Query_containerLogs_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.ContainerLogs(childComplexity, args["name"].(string)), true
+	case "Query.containers":
+		if e.ComplexityRoot.Query.Containers == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Query.Containers(childComplexity), true
 
 	case "Query.netns":
 		if e.ComplexityRoot.Query.Netns == nil {
@@ -485,6 +586,26 @@ func (ec *executionContext) childFields_ConfigUpdateResult(ctx context.Context, 
 	return nil, fmt.Errorf("no field named %q was found under type ConfigUpdateResult", field.Name)
 }
 
+func (ec *executionContext) childFields_ContainerStatus(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "name":
+		return ec.fieldContext_ContainerStatus_name(ctx, field)
+	case "address":
+		return ec.fieldContext_ContainerStatus_address(ctx, field)
+	case "image":
+		return ec.fieldContext_ContainerStatus_image(ctx, field)
+	case "imageID":
+		return ec.fieldContext_ContainerStatus_imageID(ctx, field)
+	case "state":
+		return ec.fieldContext_ContainerStatus_state(ctx, field)
+	case "lastError":
+		return ec.fieldContext_ContainerStatus_lastError(ctx, field)
+	case "restarts":
+		return ec.fieldContext_ContainerStatus_restarts(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ContainerStatus", field.Name)
+}
+
 func (ec *executionContext) childFields_NetnsResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "name":
@@ -697,6 +818,34 @@ func (ec *executionContext) childFields___Type(ctx context.Context, field graphq
 
 // region    ***************************** args.gotpl *****************************
 
+func (ec *executionContext) field_Mutation_pullContainer_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "name",
+		func(ctx context.Context, v any) (string, error) {
+			return ec.unmarshalNString2string(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["name"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_restartContainer_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "name",
+		func(ctx context.Context, v any) (string, error) {
+			return ec.unmarshalNString2string(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["name"] = arg0
+	return args, nil
+}
+
 func (ec *executionContext) field_Mutation_updateConfig_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -712,6 +861,20 @@ func (ec *executionContext) field_Mutation_updateConfig_args(ctx context.Context
 }
 
 func (ec *executionContext) field_Query___type_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "name",
+		func(ctx context.Context, v any) (string, error) {
+			return ec.unmarshalNString2string(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["name"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_containerLogs_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
 	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "name",
@@ -882,6 +1045,255 @@ func (ec *executionContext) fieldContext_ConfigUpdateResult_mutationId(_ context
 	return graphql.NewScalarFieldContext("ConfigUpdateResult", field, false, false, "ID")
 }
 
+func (ec *executionContext) _ContainerStatus_name(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_name(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Name, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_name(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "String")
+}
+
+func (ec *executionContext) _ContainerStatus_address(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_address(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Address, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_address(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "String")
+}
+
+func (ec *executionContext) _ContainerStatus_image(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_image(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Image, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_image(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "String")
+}
+
+func (ec *executionContext) _ContainerStatus_imageID(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_imageID(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ImageID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_imageID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "String")
+}
+
+func (ec *executionContext) _ContainerStatus_state(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_state(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.State, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_state(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "String")
+}
+
+func (ec *executionContext) _ContainerStatus_lastError(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_lastError(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.LastError, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_lastError(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "String")
+}
+
+func (ec *executionContext) _ContainerStatus_restarts(ctx context.Context, field graphql.CollectedField, obj *ContainerStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContainerStatus_restarts(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Restarts, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
+			return ec.marshalNInt2int(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ContainerStatus_restarts(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContainerStatus", field, false, false, "Int")
+}
+
+func (ec *executionContext) _Mutation_pullContainer(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_pullContainer(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().PullContainer(ctx, fc.Args["name"].(string))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_pullContainer(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_pullContainer_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_restartContainer(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_restartContainer(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().RestartContainer(ctx, fc.Args["name"].(string))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_restartContainer(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_restartContainer_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_updateConfig(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -970,6 +1382,82 @@ func (ec *executionContext) _NetnsResult_pid(ctx context.Context, field graphql.
 }
 func (ec *executionContext) fieldContext_NetnsResult_pid(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("NetnsResult", field, false, false, "Int")
+}
+
+func (ec *executionContext) _Query_containers(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_containers(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.Query().Containers(ctx)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*ContainerStatus) graphql.Marshaler {
+			return ec.marshalNContainerStatus2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐContainerStatusᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_containers(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_ContainerStatus(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_containerLogs(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_containerLogs(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Query().ContainerLogs(ctx, fc.Args["name"].(string))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_containerLogs(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_containerLogs_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _Query_netns(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
@@ -3019,6 +3507,69 @@ func (ec *executionContext) _ConfigUpdateResult(ctx context.Context, sel ast.Sel
 	return out
 }
 
+var containerStatusImplementors = []string{"ContainerStatus"}
+
+func (ec *executionContext) _ContainerStatus(ctx context.Context, sel ast.SelectionSet, obj *ContainerStatus) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, containerStatusImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ContainerStatus")
+		case "name":
+			out.Values[i] = ec._ContainerStatus_name(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "address":
+			out.Values[i] = ec._ContainerStatus_address(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "image":
+			out.Values[i] = ec._ContainerStatus_image(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "imageID":
+			out.Values[i] = ec._ContainerStatus_imageID(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "state":
+			out.Values[i] = ec._ContainerStatus_state(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "lastError":
+			out.Values[i] = ec._ContainerStatus_lastError(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "restarts":
+			out.Values[i] = ec._ContainerStatus_restarts(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
 var mutationImplementors = []string{"Mutation"}
 
 func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet) graphql.Marshaler {
@@ -3038,6 +3589,20 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("Mutation")
+		case "pullContainer":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_pullContainer(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "restartContainer":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_restartContainer(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "updateConfig":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_updateConfig(ctx, field)
@@ -3119,6 +3684,18 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("Query")
+		case "containers":
+			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Query_containers(ctx, field)
+				})
+		case "containerLogs":
+			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Query_containerLogs(ctx, field)
+				})
 		case "netns":
 			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
 				true, true,
@@ -3856,6 +4433,30 @@ func (ec *executionContext) marshalNConfigUpdateResult2ᚖgithubᚗcomᚋghjmᚋ
 		return graphql.Null
 	}
 	return ec._ConfigUpdateResult(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNContainerStatus2ᚕᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐContainerStatusᚄ(ctx context.Context, sel ast.SelectionSet, v []*ContainerStatus) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNContainerStatus2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐContainerStatus(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNContainerStatus2ᚖgithubᚗcomᚋghjmᚋconnectopusᚋpkgᚋcpctlᚐContainerStatus(ctx context.Context, sel ast.SelectionSet, v *ContainerStatus) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "ContainerStatus!")
+		return graphql.Null
+	}
+	return ec._ContainerStatus(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalNFloat2float64(ctx context.Context, v any) (float64, error) {

@@ -1,0 +1,15 @@
+query ListContainers {
+  containers { name address image imageID state lastError restarts }
+}
+
+query ContainerLogs($name: String!) {
+  containerLogs(name: $name)
+}
+
+mutation PullContainer($name: String!) {
+  pullContainer(name: $name)
+}
+
+mutation RestartContainer($name: String!) {
+  restartContainer(name: $name)
+}

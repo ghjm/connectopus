@@ -41,9 +41,9 @@ endef
 define PROGRAM_template
 $(foreach e,$(4),$(2)$(1)$(3): export $(e))
 $(2)$(1)$(3): cmd/$(1)/$(1).go Makefile $(PROGRAM_DEPS_$(1))
-	go build -o $(2)$(1)$(3)$(EXE_SUFFIX) $(LDFLAGS) cmd/$(1)/$(1).go
+	go build -o $(2)$(1)$(3)$(EXE_SUFFIX) $(LDFLAGS) ./cmd/$(1)
 endef
-$(foreach p,$(PROGRAMS),$(eval PROGRAM_DEPS_$p := $(call go_deps,cmd/$(p)/$(p).go)))
+$(foreach p,$(PROGRAMS),$(eval PROGRAM_DEPS_$p := $(call go_deps,./cmd/$(p))))
 $(foreach p,$(PROGRAMS),$(eval PROGRAM_DEPS_$p += $(EXTRA_DEPS_$p)))
 $(foreach p,$(PROGRAMS),$(eval $(call PROGRAM_template,$(p),,,$(BUILDENV))))
 

@@ -16,10 +16,8 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-func TestSignedConfigSnapshot(t *testing.T) {
-	ctx := t.Context()
-	dir := t.TempDir()
-	socket := filepath.Join(dir, "node.sock")
+func testSigningAgent(t *testing.T) (agent.Agent, string) {
+	t.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -33,6 +31,14 @@ func TestSignedConfigSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	authorized := string(ssh.MarshalAuthorizedKey(public))
+	return a, authorized
+}
+
+func TestSignedConfigSnapshot(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "node.sock")
+	a, authorized := testSigningAgent(t)
 	sign := func(version int) cpctl.ConfigUpdateInput {
 		t.Helper()
 		data := fmt.Sprintf(`# Keep this comment

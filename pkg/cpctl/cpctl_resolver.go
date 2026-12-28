@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/ghjm/connectopus/pkg/config"
+	"github.com/ghjm/connectopus/pkg/containers"
 	"github.com/ghjm/connectopus/pkg/links/netns"
 	"github.com/ghjm/connectopus/pkg/proto"
 	"github.com/ghjm/connectopus/pkg/proxies"
@@ -14,6 +15,7 @@ import (
 )
 
 type Resolver struct {
+	Workloads           *containers.Manager
 	GetProxyStatus      func() []proxies.Status
 	GetConfig           func() (*config.Config, proto.SignedConfig)
 	GetStatus           func() *proto.Status
@@ -135,4 +137,26 @@ func (r *Resolver) UpdateConfig(_ context.Context, config ConfigUpdateInput) (*C
 	return &ConfigUpdateResult{
 		MutationID: uuid.NewString(),
 	}, nil
+}
+
+func (r *Resolver) Containers(context.Context) ([]*ContainerStatus, error) {
+	result := []*ContainerStatus{}
+	for _, s := range r.Workloads.Status() {
+		result = append(result, &ContainerStatus{Name: s.Name, Address: s.Address, State: s.State, Image: s.Image, ImageID: s.ImageID, LastError: s.LastError, Restarts: s.Restarts})
+	}
+	return result, nil
+}
+
+func (r *Resolver) ContainerLogs(ctx context.Context, name string) (string, error) {
+	return r.Workloads.Logs(ctx, name)
+}
+
+func (r *Resolver) PullContainer(_ context.Context, name string) (bool, error) {
+	err := r.Workloads.Pull(name)
+	return err == nil, err
+}
+
+func (r *Resolver) RestartContainer(_ context.Context, name string) (bool, error) {
+	err := r.Workloads.Restart(name)
+	return err == nil, err
 }

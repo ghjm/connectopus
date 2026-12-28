@@ -5,6 +5,7 @@ import "github.com/ghjm/connectopus/pkg/links"
 type Options struct {
 	MTU     uint16
 	ShimBin string
+	Podman  bool
 }
 
 var _ links.Link = (*Link)(nil)

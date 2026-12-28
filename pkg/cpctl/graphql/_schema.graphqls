@@ -1,12 +1,16 @@
 scalar Time
 
 type Query {
+  containers: [ContainerStatus!]!
+  containerLogs(name: String!): String!
   netns(filter: NetnsFilter): [NetnsResult!]!
   status: Status!
   config: ConfigResult!
 }
 
 type Mutation {
+  pullContainer(name: String!): Boolean!
+  restartContainer(name: String!): Boolean!
   updateConfig(config: ConfigUpdateInput!): ConfigUpdateResult!
 }
 
@@ -74,4 +78,14 @@ type StatusProxy {
   selected_dialer: String!
   active: Int!
   draining: Boolean!
+}
+
+type ContainerStatus {
+  name: String!
+  address: String!
+  image: String!
+  imageID: String!
+  state: String!
+  lastError: String!
+  restarts: Int!
 }
