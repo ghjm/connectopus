@@ -17,11 +17,16 @@ type Container struct {
 	Environment map[string]EnvironmentValue `yaml:"environment,omitempty"`
 	Volumes     []Volume                    `yaml:"volumes,omitempty"`
 	Command     []string                    `yaml:"command,omitempty"`
-	Entrypoint  []string                    `yaml:"entrypoint,omitempty"`
+	Entrypoint  Entrypoint                  `yaml:"entrypoint,omitempty"`
 	Memory      string                      `yaml:"memory,omitempty"`
 	CPUs        string                      `yaml:"cpus,omitempty"`
 	Restart     string                      `yaml:"restart,omitempty"`
 }
+
+type Entrypoint []string
+
+// IsZero keeps an explicit [] in YAML so Podman clears the image entrypoint.
+func (e Entrypoint) IsZero() bool { return e == nil }
 
 type Volume struct {
 	Name string  `yaml:"name"`

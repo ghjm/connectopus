@@ -49,6 +49,32 @@ func TestContainerRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEntrypointRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  []string
+	}{
+		{"", nil},
+		{"entrypoint: []", []string{}},
+		{"entrypoint: [sh, -c]", []string{"sh", "-c"}},
+	} {
+		var c, rebuilt Config
+		if err := c.Unmarshal([]byte(strings.Replace(containerYAML, "entrypoint: [sh, -c]", tc.field, 1))); err != nil {
+			t.Fatal(err)
+		}
+		data, err := c.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rebuilt.Unmarshal(data); err != nil {
+			t.Fatal(err)
+		}
+		if got := []string(rebuilt.Nodes["foo"].Containers["web"].Entrypoint); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: got %#v, want %#v", tc.field, got, tc.want)
+		}
+	}
+}
+
 func TestInvalidContainer(t *testing.T) {
 	for from, to := range map[string]string{
 		"web:": "../web:", "fd00::3": "0.0.0.0", "image:": "omitted:", "podman-secret": "unknown", "on-failure": "sometimes",
