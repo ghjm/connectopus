@@ -171,7 +171,8 @@ jobs:
     strategy:
       matrix:
         os:
-          - macos-latest
+          # Skip Mac for now because of GitHub runner availability issues
+          # - macos-latest
           - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
